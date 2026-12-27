@@ -37,12 +37,12 @@ use bytes::Bytes;
 use moq_net::Timestamp;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Media::MediaFoundation::{
-	IMF2DBuffer, IMFDXGIBuffer, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFTransform, MF_E_NO_MORE_TYPES,
+	IMF2DBuffer, IMFDXGIBuffer, IMFMediaType, IMFSample, MF_E_NO_MORE_TYPES,
 	MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_FRAME_SIZE,
 	MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MFCreateMediaType, MFCreateMemoryBuffer,
 	MFCreateSample, MFMediaType_Video, MFOffset, MFSampleExtension_Discontinuity, MFT_CATEGORY_VIDEO_DECODER,
 	MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-	MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+	MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
 	MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoArea, MFVideoFormat_H264,
 	MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
@@ -51,7 +51,7 @@ use windows::core::{GUID, Interface};
 use super::{Backend, Codec, Config};
 use crate::frame::d3d11::Texture;
 use crate::frame::{I420, Surface};
-use crate::mf::{ComGuard, create_d3d_device, mf_err, unpack_2x32};
+use crate::mf::{ActivatedTransform, ComGuard, create_d3d_device, mf_err, unpack_2x32};
 use crate::{Error, Frame};
 
 pub(crate) const NAME: &str = "mediafoundation";
@@ -68,7 +68,7 @@ const NOMINAL_FPS: i64 = 30;
 const MAX_PENDING: usize = 32;
 
 pub(crate) struct MediaFoundation {
-	transform: IMFTransform,
+	transform: ActivatedTransform,
 	/// The Media Foundation input subtype (`MFVideoFormat_H264` / `_HEVC`), kept
 	/// for `set_input_type`.
 	input_subtype: GUID,
@@ -93,9 +93,6 @@ pub(crate) struct MediaFoundation {
 	last_timestamp: Option<Timestamp>,
 	/// Mark the first accepted sample after a drain as a new stream epoch.
 	discontinuity: bool,
-	/// Kept alive for the MFT's lifetime; the MFT holds its own ref but we own the
-	/// pairing. Drops before `_com`.
-	_manager: IMFDXGIDeviceManager,
 	_com: ComGuard,
 }
 
@@ -118,19 +115,7 @@ impl MediaFoundation {
 		// A hardware (DXVA) decode needs a D3D manager; failing here (no GPU) drops
 		// us to the openh264 fallback, keeping this backend hardware-only.
 		let (device, manager) = create_d3d_device()?;
-		unsafe {
-			transform
-				.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
-				.map_err(|e| mf_err("set D3D manager", e))?;
-		}
-
-		// Ask the decoder to minimize its reorder delay. This is advisory, so stream
-		// boundaries still perform the explicit Media Foundation drain sequence.
-		let attrs = unsafe { transform.GetAttributes().map_err(|e| mf_err("MFT GetAttributes", e))? };
-		unsafe {
-			let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-		}
-
+		// A partially configured transform shuts down in the same order as a live one.
 		let mut backend = Self {
 			transform,
 			input_subtype,
@@ -144,14 +129,20 @@ impl MediaFoundation {
 			pending: VecDeque::new(),
 			last_timestamp: None,
 			discontinuity: false,
-			_manager: manager,
 			_com: com,
 		};
 
+		backend.transform.bind_manager(manager)?;
+		unsafe {
+			// Release the attribute interface before any later failure can
+			// unwind the backend and its COM guard.
+			let attrs = backend.transform.GetAttributes().map_err(|e| mf_err("MFT GetAttributes", e))?;
+			let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+		}
 		backend.set_input_type(config.coded_size)?;
-        if input_subtype == MFVideoFormat_HEVC && config.coded_size.is_some() {
-            backend.configure_output()?;
-        }
+		if input_subtype == MFVideoFormat_HEVC && config.coded_size.is_some() {
+			backend.configure_output()?;
+		}
 		unsafe {
 			backend
 				.transform
@@ -544,7 +535,7 @@ fn display_aperture(media: &IMFMediaType) -> Option<(u32, u32)> {
 /// Pick the first synchronous decoder MFT (`subtype` in, NV12 out). The Microsoft
 /// decoder it returns runs the actual decode on the GPU via DXVA once a D3D
 /// manager is bound.
-fn enumerate_decoder(subtype: GUID) -> Result<IMFTransform, Error> {
+fn enumerate_decoder(subtype: GUID) -> Result<ActivatedTransform, Error> {
 	let input = MFT_REGISTER_TYPE_INFO {
 		guidMajorType: MFMediaType_Video,
 		guidSubtype: subtype,
@@ -572,13 +563,11 @@ fn enumerate_decoder(subtype: GUID) -> Result<IMFTransform, Error> {
 	}
 
 	let entries = unsafe { std::slice::from_raw_parts_mut(activates, count as usize) };
-	let mut transform: Option<IMFTransform> = None;
+	let mut transform = None;
 	for slot in entries.iter_mut() {
 		let Some(activate) = slot.take() else { continue };
-		if transform.is_none()
-			&& let Ok(mft) = unsafe { activate.ActivateObject::<IMFTransform>() }
-		{
-			transform = Some(mft);
+		if transform.is_none() {
+			transform = ActivatedTransform::new(activate).ok();
 		}
 	}
 	unsafe {

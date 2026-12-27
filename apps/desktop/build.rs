@@ -5,8 +5,9 @@ mod licenses;
 mod provenance;
 
 fn main() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    // Cargo runs build scripts in the package directory. The compiled script
+    // itself may have been cached before the checkout was moved.
+    let workspace = Path::new("../..")
         .canonicalize()
         .expect("Could not locate the Cargo workspace");
     provenance::generate(&workspace).expect("Could not record build provenance");

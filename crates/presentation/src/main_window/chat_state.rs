@@ -15,6 +15,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             self.chat_media.clear_selection();
             self.chat_mentions.close();
             self.drafts.select(channel);
+            self.refresh_message_context();
             if let Some(room) = &self.room {
                 self.files.set_destination(Some(FileDestination {
                     room_id: room.id.clone(),
@@ -22,6 +23,20 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     channel,
                 }));
             }
+        }
+    }
+
+    pub(super) fn refresh_message_context(&mut self) {
+        if self.room.is_some() && self.transition.is_none() {
+            self.chat_actions.refresh_context(
+                self.timeline.content_revision(),
+                self.timeline
+                    .rows(&self.messages)
+                    .iter()
+                    .filter(|entry| entry.message.channel == self.drafts.channel())
+                    .map(|entry| &entry.message),
+                &mut self.workspace,
+            );
         }
     }
 
@@ -81,13 +96,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.room.is_some()
             && self.call_chat_visible()
             && self.transition.is_none()
-            && self.panels_are_closed()
-            && !self.room_entry.is_open()
-            && !self.room_management.open
-            && self.profile_card.is_none()
-            && !self.chat_web.is_open()
-            && self.call_panel.selection.is_none()
-            && !self.chat_actions.dialog_open()
+            && self.close_request.is_none()
+            && !self.tray_visibility.is_hidden()
+            && self.room_controls_available()
             && self.files.accepts_drop()
     }
 

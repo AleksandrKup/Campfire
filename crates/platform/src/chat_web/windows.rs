@@ -43,6 +43,7 @@ impl Parent {
         Ok((Self(handle.hwnd), PlayerLayout::Embedded))
     }
 }
+#[derive(Clone, Copy)]
 pub(super) struct Host(Parent);
 impl HasWindowHandle for Host {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {

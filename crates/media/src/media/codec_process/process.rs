@@ -86,6 +86,14 @@ impl Control {
             .map(|worker| worker.process.id())
     }
 
+    #[cfg(all(feature = "test-support", windows))]
+    pub(crate) fn worker_handle(&self) -> Result<OwnedHandle> {
+        use std::os::windows::io::AsHandle;
+        let state = self.0.lock().unwrap();
+        let worker = state.worker.as_ref().context("No active codec worker")?;
+        Ok(worker.process.as_handle().try_clone_to_owned()?)
+    }
+
     pub(super) fn retire(&self) {
         let worker = self.0.lock().unwrap().worker.take();
         drop(worker);

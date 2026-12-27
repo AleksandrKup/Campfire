@@ -71,8 +71,15 @@ mod tests {
     fn screen_bitrate_floor_preserves_legacy_manual_caps() -> anyhow::Result<()> {
         let directory = storage::test_fixture_root().join(campfire_infrastructure::random_id());
         std::fs::create_dir_all(&directory)?;
+        let fresh = load(&directory)?.value;
+        assert_eq!(fresh.screen_minimum_mbps, 0);
+        assert_eq!(fresh.screen_bitrate_limit(), None);
+        let reopened: Settings = serde_json::from_value(serde_json::to_value(fresh)?)?;
+        assert_eq!(reopened.screen_minimum_mbps, 0);
         for (profile, floor, ceiling) in [
             (serde_json::json!({}), 40, None),
+            (serde_json::json!({"screen_minimum_mbps": 40}), 40, None),
+            (serde_json::json!({"screen_minimum_mbps": 13}), 13, None),
             (serde_json::json!({"screen_mbps": 12}), 40, None),
             (
                 serde_json::json!({"screen_automatic_bitrate": false, "screen_mbps": 12}),

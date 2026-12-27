@@ -1,3 +1,4 @@
+use super::window_lifecycle::ExitRequest;
 use super::{
     MAX_EVENTS_PER_TICK, MainWindow, Message, RoomTransition, Status, appearance, call_panel,
     chat_actions, chat_media, chat_mentions, contacts, game_overlay, history_search,
@@ -39,6 +40,10 @@ pub(super) fn update<
     if matches!(message, Message::VideoReady) {
         return Task::none();
     }
+    let message = match message {
+        Message::CallEscape(id) if state.window == Some(id) => main_escape(state, id),
+        other => other,
+    };
     refresh_contact_visibility(state);
     if matches!(
         &message,
@@ -76,8 +81,125 @@ pub(super) fn update<
     state
         .live_video
         .set_visible(!state.tray_visibility.is_hidden());
+    let in_tray = state.tray_visibility.is_hidden();
+    let own_window = in_tray
+        && state.stream_window.window().is_some()
+        && state
+            .members
+            .iter()
+            .any(|member| member.local && state.stream_window.is_detached(&member.id));
+    state.screen_share.sync_local_preview(
+        state.room.as_ref().map(|room| room.session_id),
+        in_tray,
+        own_window,
+        &mut state.workspace,
+    );
     refresh_contact_visibility(state);
+    // A timeline reply can arrive in the tray, on the contacts page, or
+    // during a fullscreen call. Retry when the chat is actually shown.
+    let chat_visible = state.window.is_some()
+        && state.room.is_some()
+        && !state.tray_visibility.is_hidden()
+        && state.transition.is_none()
+        && !state.contacts.is_open()
+        && !state.settings.is_open()
+        && state.call_chat_visible();
+    if let Some(position) = state.timeline.position_after_layout(chat_visible) {
+        return Task::batch([task, position]);
+    }
     task
+}
+
+// Resolve Escape once, for the window that received it. A second listener
+// could dismiss a panel behind the player or close a different window.
+fn main_escape<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Message {
+    if state.close_request == Some(ExitRequest::AwaitingHistory) {
+        return Message::CancelExit;
+    }
+    if state.call_panel.snapshot.incoming.is_some()
+        || state.chat_web.is_open()
+        || state.call_panel.selection.is_some()
+        || state.call_panel.missed_open
+    {
+        return Message::CallEscape(id);
+    }
+    let target = if state.settings.is_open() {
+        Message::Settings(settings::Message::Close)
+    } else if state.room_entry.is_open() {
+        Message::RoomEntry(room_entry::Message::Cancel)
+    } else if state.screen_share.dialog_open() {
+        Message::CallEscape(id)
+    } else if state.room_management.open {
+        Message::RoomManagement(room_management::Action::Close)
+    } else if state.profile_card.is_some() {
+        Message::CloseProfileCard
+    } else if state.chat_actions.menu_target().is_some() {
+        Message::ChatActions(chat_actions::Message::DismissMenu)
+    } else if state.chat_actions.dialog_open() {
+        Message::ChatActions(chat_actions::Message::Cancel)
+    } else if state.files.dialog_open() {
+        Message::Files(room_files::Message::Close)
+    } else if state.call_panel.tile_menu.is_some() {
+        Message::CallEscape(id)
+    } else if state.contacts.is_open() {
+        Message::Contacts(state.contacts.escape_action())
+    } else if state.menu.is_some() {
+        Message::DismissMenu
+    } else if state.quality_open {
+        Message::CloseQuality
+    } else if state.history_search.is_open()
+        && !state.chat_media.is_open()
+        && !state.chat_mentions.is_open()
+        && state.room_input_available()
+    {
+        Message::HistorySearch(history_search::Message::Close)
+    } else {
+        Message::CallEscape(id)
+    };
+    visible_escape(id, state.call_panel.grid.is_fullscreen(), target)
+}
+
+fn visible_escape(id: window::Id, fullscreen: bool, target: Message) -> Message {
+    // Fullscreen replaces the workspace, but its dialogs and context menus
+    // still render above the call. Leave the hidden panels as they were.
+    match target {
+        Message::Contacts(contacts::Message::Close)
+        | Message::DismissMenu
+        | Message::CloseQuality
+        | Message::HistorySearch(history_search::Message::Close)
+            if fullscreen =>
+        {
+            Message::CallEscape(id)
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn fullscreen_escape_skips_hidden_panels_but_dismisses_visible_menus() {
+    let id = window::Id::unique();
+    for panel in [
+        Message::CloseQuality,
+        Message::DismissMenu,
+        Message::HistorySearch(history_search::Message::Close),
+        Message::Contacts(contacts::Message::Close),
+    ] {
+        assert!(
+            matches!(visible_escape(id, true, panel), Message::CallEscape(owner) if owner == id)
+        );
+    }
+    let menu = Message::Contacts(contacts::Message::DismissFriendMenu);
+    assert!(matches!(
+        visible_escape(id, true, menu),
+        Message::Contacts(contacts::Message::DismissFriendMenu)
+    ));
+    assert!(matches!(
+        visible_escape(id, false, Message::CloseQuality),
+        Message::CloseQuality
+    ));
 }
 
 fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
@@ -92,9 +214,7 @@ fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
         && !state.room_management.open
         && state.profile_card.is_none()
         && !state.chat_web.is_open()
-        && state.call_panel.selection.is_none()
-        && state.call_panel.snapshot.incoming.is_none()
-        && !state.call_panel.missed_open
+        && !state.call_panel.covers_contacts()
         && !state.screen_share.dialog_open()
         && !state.chat_actions.dialog_open()
         && !state.files.dialog_open()
@@ -180,18 +300,33 @@ fn update_inner<
         }
         Message::TrayCanHide(can_hide) => state.tray_visibility.set_can_hide(can_hide),
         Message::Tray(TrayEvent::Availability(available)) => {
-            if state.tray_visibility.set_available(available) && state.close_request.is_none() {
+            if state.tray_visibility.set_available(available)
+                && ExitRequest::allows_tray(state.close_request)
+            {
                 return state.restore_main();
             }
         }
         Message::Tray(TrayEvent::Show) | Message::Activation(WindowActivationEvent::Requested)
-            if state.close_request.is_none() =>
+            if ExitRequest::allows_tray(state.close_request) =>
         {
             return state.restore_main();
         }
         Message::Tray(TrayEvent::Exit) => {
             state.settings.cancel_microphone_check();
-            state.close_request = state.window;
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                return state.restore_main();
+            }
+            state.close_request = state.window.map(|_| ExitRequest::Checking);
+        }
+        Message::CancelExit => {
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                state.close_request = None;
+            }
+        }
+        Message::ExitWithoutSaving => {
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                state.close_request = Some(ExitRequest::Confirmed);
+            }
         }
         Message::Tray(TrayEvent::ToggleStartup)
         | Message::Settings(settings::Message::ToggleStartup)
@@ -316,10 +451,7 @@ fn update_inner<
         Message::Call(request) => {
             let end = matches!(request, CallRequest::End);
             if end {
-                state.screen_share.stop_watching(
-                    state.room.as_ref().map(|room| room.session_id),
-                    &mut state.workspace,
-                );
+                state.screen_share.prepare_call_end(&mut state.workspace);
             }
             if state.request_call(request) && end {
                 state.call_panel.voice_page = false;
@@ -396,13 +528,6 @@ fn update_inner<
             if state.call_panel.snapshot.incoming.is_some() {
                 return Task::none();
             }
-            if state.chat_actions.menu_target().is_some() {
-                state
-                    .chat_actions
-                    .update(chat_actions::Message::DismissMenu);
-                return Task::none();
-            }
-            state.contacts.dismiss_menu();
             if state.call_panel.selection.take().is_some()
                 || state.call_panel.tile_menu.take().is_some()
                 || std::mem::take(&mut state.call_panel.missed_open)
@@ -417,7 +542,9 @@ fn update_inner<
                 );
                 return Task::none();
             }
-            if state.room_input_available() && state.call_panel.grid.is_fullscreen() {
+            // main_escape has already resolved visible dialogs. The contacts
+            // page can remain open underneath a call entered by global shortcut.
+            if state.call_panel.grid.is_fullscreen() {
                 return state.call_fullscreen(crate::calls::Message::ExitFullscreen);
             }
             if state.chat_mentions.is_open() && state.can_edit_composer() {
@@ -492,9 +619,6 @@ fn update_inner<
                 _ => {}
             }
         }
-        Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
-            state.history_search.close();
-        }
         Message::HistorySearch(history_search::Message::Jump(jump))
             if state.history_search.is_open() && state.can_change_room() =>
         {
@@ -508,7 +632,7 @@ fn update_inner<
                 .map(Message::HistorySearch);
         }
         Message::ChatActions(chat_actions::Message::Jump(target, channel))
-            if state.transition.is_none() && !state.chat_actions.is_busy() =>
+            if state.can_change_room() =>
         {
             state.chat_actions.update(chat_actions::Message::Cancel);
             state.overlay.reveal_chat();
@@ -686,6 +810,7 @@ fn update_inner<
         }
         Message::TimelineLatest => {
             state.timeline.clear();
+            state.refresh_message_context();
             return iced::widget::operation::snap_to(
                 timeline::scroll_id(),
                 iced::widget::operation::RelativeOffset::START,
@@ -877,9 +1002,11 @@ fn update_inner<
             if state.settings.poll_backup(&mut state.workspace)
                 || state.settings.restore_is_scheduled()
             {
-                state.close_request = state.window;
+                state.close_request = state.window.map(|_| ExitRequest::Confirmed);
             }
-            state.settings.poll_voice(&mut state.workspace);
+            state
+                .settings
+                .poll_voice(&mut state.workspace, &state.tray_visibility);
             if let Some(id) = state.settings.poll_storage() {
                 state.files.forget_local_copy(&id);
             }
@@ -904,7 +1031,7 @@ fn update_inner<
                     if let campfire_application::contacts::Event::VoiceGain(result) = &event {
                         state
                             .participant_voice
-                            .apply(&mut state.members, result.clone());
+                            .apply(state.members.for_voice_update(), result.clone());
                     }
                     state.contacts.apply(event);
                 }
@@ -913,6 +1040,7 @@ fn update_inner<
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
+                    state.quality.refresh_labels();
                     state.tray.refresh_labels();
                     state.status = state
                         .status
@@ -949,15 +1077,7 @@ fn update_inner<
             if state.close_request.is_none() {
                 if state.room.is_some() && state.transition.is_none() {
                     state.chat_actions.refresh_shared_pins(&mut state.workspace);
-                    state.chat_actions.refresh_context(
-                        state
-                            .timeline
-                            .rows(&state.messages)
-                            .iter()
-                            .filter(|entry| entry.message.channel == state.drafts.channel())
-                            .map(|entry| &entry.message),
-                        &mut state.workspace,
-                    );
+                    state.refresh_message_context();
                 }
                 state.mark_visible_chat();
             }
@@ -984,7 +1104,6 @@ fn update_inner<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                state.timeline.position_after_layout(),
                 state
                     .clipboard_invitation
                     .take()
@@ -1045,16 +1164,15 @@ fn update_inner<
             call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             state.chat_web.close();
             state.settings.cancel_microphone_check();
-            if state.close_request.is_none()
-                && state
-                    .tray_visibility
-                    .hide_on_close(state.settings.interface_preferences().close_to_tray)
-            {
+            if ExitRequest::hide_on_close(
+                &mut state.close_request,
+                &mut state.tray_visibility,
+                state.settings.interface_preferences().close_to_tray,
+            ) {
                 state.focused = false;
                 let _ = state.drafts.flush(&mut state.workspace, true);
                 return window::set_mode(id, window::Mode::Hidden);
             }
-            state.close_request = Some(id);
             let geometry = state.capture_geometry(id);
             return geometry.chain(state.close_when_idle());
         }
@@ -1084,6 +1202,13 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
         }
         ShortcutAction::Overlay => update_overlay(state, Some(game_overlay::Action::Toggle)),
         ShortcutAction::Chat => {
+            if restore_call_for_chat(&mut state.call_panel, &mut state.tray_visibility) {
+                if state.call_stage_active() {
+                    state.contacts.close_page();
+                }
+                state.overlay.reveal_chat();
+                return state.apply_main_mode(false).chain(state.restore_main());
+            }
             let toggle = update_overlay(state, Some(game_overlay::Action::ToggleChat));
             Task::batch([toggle, state.restore_main()])
         }
@@ -1092,6 +1217,46 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
             let fullscreen = state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
             restore.chain(fullscreen)
         }
+    }
+}
+
+// A hidden chat cannot be toggled by looking at its saved preference alone.
+// Consume the tray transition here so restore_main only focuses the window
+// after the single switch to windowed mode, even for a hidden fullscreen call.
+fn restore_call_for_chat(call: &mut call_panel::Panel, tray: &mut super::Visibility) -> bool {
+    if !tray.restored() && !call.grid.is_fullscreen() {
+        return false;
+    }
+    call.grid.update(crate::calls::Message::ExitFullscreen);
+    call.toolbar_visible = false;
+    true
+}
+
+#[test]
+fn chat_shortcut_reveals_from_fullscreen_or_tray_then_toggles_normally() {
+    use crate::calls::Message as Call;
+
+    for (fullscreen, hidden) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut call = call_panel::Panel::default();
+        call.grid.update(Call::ToggleFocus("peer".into()));
+        if fullscreen {
+            call.grid.update(Call::ToggleFullscreen);
+            call.toolbar_visible = true;
+        }
+        let mut tray = super::Visibility::default();
+        if hidden {
+            tray.set_can_hide(true);
+            tray.set_available(true);
+            assert!(tray.hide_on_close(true));
+        }
+
+        assert_eq!(
+            restore_call_for_chat(&mut call, &mut tray),
+            fullscreen || hidden
+        );
+        assert!(!tray.is_hidden() && !call.grid.is_fullscreen() && !call.toolbar_visible);
+        assert_eq!(call.grid.focused_stream(), Some("peer"));
+        assert!(!restore_call_for_chat(&mut call, &mut tray));
     }
 }
 

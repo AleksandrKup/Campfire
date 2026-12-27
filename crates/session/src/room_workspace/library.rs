@@ -32,7 +32,7 @@ impl Controller {
         self.clear_pending_admission();
         self.cancel_calls();
         self.cancel_share_preview();
-        self.room.take();
+        self.retire_room();
         self.send_management_snapshot();
         self.output.send(RoomEvent::Left);
     }

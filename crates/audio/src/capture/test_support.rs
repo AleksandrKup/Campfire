@@ -63,6 +63,29 @@ fn test_microphone_with_hooks(
 }
 
 pub fn speech_indicator_ignores_background_peaks_and_reports_fresh_voice_frames() {
+    // The muted candidate shares the old microphone's level until commit.
+    // Isolate its callback from the worker to model a second device.
+    let (mut staged, mut empty) = test_microphone(VOICE_SAMPLE_RATE, 1, 456, 8);
+    staged.controls.muted = Arc::new(AtomicBool::new(true));
+    staged
+        .controls
+        .speech_activity
+        .store(true, Ordering::Relaxed);
+    staged
+        .controls
+        .level
+        .store(0.5f32.to_bits(), Ordering::Relaxed);
+    for _ in 0..4 {
+        staged.packetize_input(&[0.0; VOICE_SAMPLES_PER_PACKET], 0, |sample| sample);
+    }
+    assert!(staged.controls.speech_activity.load(Ordering::Relaxed));
+    assert_eq!(
+        staged.controls.level.load(Ordering::Relaxed),
+        0.5f32.to_bits()
+    );
+    assert!(empty.try_recv().is_err());
+    drop(staged);
+
     let (mut capture, mut receiver) = test_microphone(VOICE_SAMPLE_RATE, 1, 123, 8);
     let quiet = [0.001; VOICE_SAMPLES_PER_PACKET];
     let mut background = quiet;

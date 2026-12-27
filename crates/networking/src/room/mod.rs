@@ -41,6 +41,7 @@ pub(crate) mod discovery;
 #[cfg(feature = "test-support")]
 pub(crate) mod discovery_tests;
 pub(crate) mod event_bridge;
+pub use event_bridge::ChatBacklog;
 #[cfg(feature = "test-support")]
 mod fixture_activity;
 #[cfg(feature = "test-support")]
@@ -124,6 +125,7 @@ pub enum Command {
         allow: bool,
     },
     Text {
+        id: String,
         channel: crate::chat::channels::TextChannel,
         text: String,
         media: Option<crate::chat::media::ChatMedia>,
@@ -143,6 +145,10 @@ pub enum Command {
     },
     RequestVideoKeyframe(String),
     Presence(Presence),
+    ShareStopped {
+        presence: Presence,
+        cleared: tokio::sync::oneshot::Sender<()>,
+    },
     SetAvatar(Option<ProfileAvatar>),
     FetchAvatar {
         peer: String,
@@ -180,7 +186,7 @@ pub enum Command {
     },
     Download {
         peer: String,
-        attachment: crate::chat::attachments::Attachment,
+        request: crate::files::DownloadRequest,
     },
     VerifyFile(crate::chat::attachments::Attachment),
     #[cfg(feature = "test-support")]
@@ -229,10 +235,6 @@ pub enum Event {
     FileSaved {
         id: String,
         path: PathBuf,
-    },
-    DownloadStarted {
-        id: String,
-        progress: std::sync::Arc<crate::files::progress::TransferProgress>,
     },
     FileVerified {
         id: String,
@@ -284,6 +286,11 @@ pub enum PortMappingStatus {
     Unavailable(campfire_application::network_settings::upnp::MappingFailure),
 }
 
+/// Leave at least half the shared shutdown deadline for sending queued edits.
+pub fn closing_write_budget() -> std::time::Duration {
+    connections::CHAT_DRAIN_TIMEOUT / 2
+}
+
 pub struct RoomHandle {
     #[cfg(feature = "test-support")]
     stopped: standard_channel::Receiver<()>,
@@ -292,13 +299,15 @@ pub struct RoomHandle {
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
     initial_history: event_bridge::InitialHistory,
+    pub(crate) chat_backlog: ChatBacklog,
+    pub(crate) edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
-    pub system_audio: mpsc::Sender<Bytes>,
+    pub system_audio: mpsc::Sender<campfire_audio::desktop_capture::CapturedAudio>,
     pub(crate) system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "test-support")]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
-    pub screen: mpsc::Sender<Bytes>,
+    pub screen: mpsc::Sender<crate::video_wire::CapturedVideo>,
     pub screen_delivery: ScreenDelivery,
     #[cfg(feature = "test-support")]
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
@@ -306,6 +315,30 @@ pub struct RoomHandle {
     pub video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
+    #[cfg(feature = "test-support")]
+    pub fn send_screen_audio(&self, bytes: Bytes) -> Result<()> {
+        let audience = self
+            .video_send_pressure
+            .audio_audience()
+            .expect("expected an active viewer");
+        self.system_audio.blocking_send(
+            campfire_audio::desktop_capture::CapturedAudio::fixture(audience, false, bytes),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn take_remaining_events(&mut self) -> standard_channel::Receiver<Event> {
+        self.initial_history.retain_on_close();
+        std::mem::replace(&mut self.events, standard_channel::channel().1)
+    }
+
+    pub(crate) fn remaining_history(
+        &self,
+    ) -> impl FnOnce(&str) -> Option<Result<crate::history::Startup>> + Send + 'static + use<> {
+        let initial = self.initial_history.clone();
+        move |id| initial.take(id)
+    }
+
     pub fn take_initial_history(&self, room_id: &str) -> Option<Result<crate::history::Startup>> {
         self.initial_history.take(room_id)
     }
@@ -357,6 +390,7 @@ enum InternalRoomEvent {
         step: connections::LinkStep,
     },
     Received(String, usize, RoomMessage),
+    Chat(String, usize, RoomMessage, mpsc::OwnedPermit<Event>),
     VideoKeyframeRequested(String, usize),
     Disconnected(
         String,
@@ -390,6 +424,7 @@ struct RoomChannels {
     shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
     identity_store: Arc<dyn IdentityStore>,
     history: Option<crate::history::HistoryService>,
+    edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "test-support")]
     fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -397,18 +432,21 @@ struct RoomChannels {
     shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: mpsc::Sender<Event>,
+    chat_events: event_bridge::ChatSender,
     audio: voice::VoiceQueueReceiver,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
-    system_audio: mpsc::Receiver<Bytes>,
+    system_audio: mpsc::Receiver<campfire_audio::desktop_capture::CapturedAudio>,
     system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
-    screen: mpsc::Receiver<Bytes>,
+    screen: mpsc::Receiver<crate::video_wire::CapturedVideo>,
     screen_events: screens::ScreenDelivery,
     uploads: crate::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,
 }
 /// Profile services used by a room session and its background worker.
 pub struct RoomStorage {
+    /// Dropped by the previous session once its final chat edits have settled.
+    pub previous_writes: Option<standard_channel::Receiver<()>>,
     pub resume: Option<RoomContinuation>,
     pub history: Option<crate::history::HistoryService>,
     pub attachments: LocalAttachments,
@@ -423,6 +461,7 @@ impl RoomStorage {
     ) -> Self {
         Self {
             history,
+            previous_writes: None,
             resume: None,
             attachments: LocalAttachments::new(settings.with_file_name("Files")),
             identity_store: crate::test_support::identity_store(),
@@ -491,6 +530,34 @@ pub(crate) fn start_shared(
     )
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod runtime_memory {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ACTIVE_ROOMS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) struct RoomRuntime;
+
+    impl RoomRuntime {
+        pub(super) fn started() -> Self {
+            ACTIVE_ROOMS.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl Drop for RoomRuntime {
+        fn drop(&mut self) {
+            if ACTIVE_ROOMS.fetch_sub(1, Ordering::Relaxed) == 1 {
+                // glibc keeps arenas from the QUIC workers after they exit.
+                // Reclaim free pages once per group of runtimes, on the closing
+                // worker after Tokio has joined its threads, never on a media tick.
+                // SAFETY: malloc_trim is thread-safe and takes only a padding size.
+                unsafe { libc::malloc_trim(0) };
+            }
+        }
+    }
+}
+
 fn start_with_private_members(
     settings: PathBuf,
     name: String,
@@ -506,17 +573,26 @@ fn start_with_private_members(
     let (shutdown, shutdown_requested) = tokio::sync::watch::channel(false);
     let (contact_address, contact_updates) = tokio::sync::watch::channel(None);
     let RoomStorage {
+        previous_writes,
         resume,
         history,
         attachments,
         identity_store,
     } = storage;
     let initial_history = event_bridge::InitialHistory::default();
-    let (events, event_receiver) = event_bridge::channel(
+    let edits_full = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    let room_edits_full = edits_full.clone();
+    let event_bridge::Channels {
+        control: events,
+        chat: chat_events,
+        output: event_receiver,
+    } = event_bridge::channel(
         history.clone(),
         shutdown_requested.clone(),
         initial_history.clone(),
+        previous_writes,
     );
+    let chat_backlog = chat_events.backlog.clone();
     let (audio, audio_receiver) = VoiceSender::channel(8);
     let voice_route = audio.local_route();
     let event_route = voice_route.clone();
@@ -542,6 +618,8 @@ fn start_with_private_members(
     let service_video_send_pressure = video_send_pressure.clone();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            let _room_runtime = runtime_memory::RoomRuntime::started();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -556,6 +634,7 @@ fn start_with_private_members(
                     shared_endpoint,
                     identity_store,
                     history,
+                    edits_full: room_edits_full,
                     #[cfg(feature = "test-support")]
                     fixture_listen_only,
                     private_call_members,
@@ -563,6 +642,7 @@ fn start_with_private_members(
                     shutdown: shutdown_requested,
                     contact_address: contact_updates,
                     events: events.clone(),
+                    chat_events,
                     audio: audio_receiver,
                     audio_events,
                     voice_route,
@@ -593,6 +673,8 @@ fn start_with_private_members(
         contact_address,
         events: event_receiver,
         initial_history,
+        chat_backlog,
+        edits_full,
         audio,
         audio_events: audio_event_receiver,
         system_audio,

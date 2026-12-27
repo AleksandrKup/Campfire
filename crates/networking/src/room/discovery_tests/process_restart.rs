@@ -337,7 +337,7 @@ fn run_child(
                                 downloads.insert(attachment.id.clone(), round);
                                 handle.commands.blocking_send(Command::Download {
                                     peer: message.author.clone(),
-                                    attachment: attachment.clone(),
+                                    request: attachment.clone().into(),
                                 })?;
                             }
                         }

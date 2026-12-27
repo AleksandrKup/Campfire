@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 struct RecordingWorkspace {
     saved: Option<Preferences>,
     monitor_processing: Arc<Mutex<Vec<InputProcessing>>>,
+    level_reads: std::cell::Cell<usize>,
 }
 
 struct Monitor(Arc<Mutex<Vec<InputProcessing>>>);
@@ -31,6 +32,7 @@ impl MicrophoneMonitor for Monitor {
 
 impl Workspace for RecordingWorkspace {
     fn input_level(&self) -> MicrophoneLevel {
+        self.level_reads.set(self.level_reads.get() + 1);
         MicrophoneLevel::default()
     }
     fn check_microphone(
@@ -76,6 +78,39 @@ fn panel(language: Language) -> Panel {
             .settings
             .voice,
     )
+}
+
+#[test]
+fn tray_pauses_the_call_meter_but_not_saving_or_device_scans() {
+    use super::super::{Screen, Visibility, voice_meter_visible};
+    let mut panel = panel(Language::English);
+    panel.set_in_voice(true);
+    let mut workspace = RecordingWorkspace::default();
+    let mut tray = Visibility::default();
+    tray.set_can_hide(true);
+    tray.set_available(true);
+    let visible = |tray: &Visibility| voice_meter_visible(Some(Screen::Voice), tray);
+
+    assert!(panel.needs_poll(visible(&tray)));
+    panel.poll(&mut workspace, visible(&tray));
+    assert_eq!(workspace.level_reads.get(), 1);
+    panel.update(&mut workspace, Message::Gain(125));
+    panel.update(&mut workspace, Message::Save);
+    assert!(tray.hide_on_close(true));
+    assert!(panel.needs_poll(visible(&tray)));
+    panel.poll(&mut workspace, visible(&tray));
+    assert!(!panel.needs_poll(visible(&tray)));
+    assert_eq!(panel.saved.processing.gain_percent, 125);
+    assert_eq!(workspace.level_reads.get(), 1);
+
+    assert!(tray.restored());
+    assert!(panel.needs_poll(visible(&tray)));
+    panel.poll(&mut workspace, visible(&tray));
+    assert_eq!(workspace.level_reads.get(), 2);
+    assert!(!panel.needs_poll(voice_meter_visible(Some(Screen::Profile), &tray)));
+    panel.update(&mut workspace, Message::Refresh);
+    assert!(tray.hide_on_close(true));
+    assert!(panel.needs_poll(visible(&tray)));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! Shared Iced palettes and styles for the desktop interface.
 
 mod avatar;
+mod single_line;
+pub(super) use single_line::single_line;
 mod clock;
 pub(crate) mod fields;
 mod icons;
@@ -540,6 +542,70 @@ mod tests {
             theme.extended_palette().primary.weak.color.into_rgba8(),
             [54, 47, 45, 255]
         );
+    }
+
+    #[test]
+    fn software_pick_list_text_respects_the_scroll_and_damage_clip() {
+        use iced::advanced::{
+            Renderer as _,
+            text::{self, Renderer as _},
+        };
+        use iced::{Font, Point, Rectangle, Size, alignment};
+        use iced_tiny_skia::{Renderer, graphics::Viewport};
+
+        for scale in [1, 2] {
+            let width = 168 * scale;
+            let height = 88 * scale;
+            let viewport = Viewport::with_physical_size(Size::new(width, height), scale as f32);
+            let mut renderer = Renderer::new(Font::DEFAULT, 16.into());
+            let mut frame = tiny_skia::Pixmap::new(width, height).unwrap();
+            let mut mask = tiny_skia::Mask::new(width, height).unwrap();
+            let clip = Rectangle::new(Point::new(8., 20.), Size::new(148., 36.));
+            // Like Iced's pick list, the label and arrow are vertically centered
+            // and pass the viewport as their clip, including during scrolling.
+            renderer.with_layer(clip, |renderer| {
+                for (alignment, x) in [(text::Alignment::Left, 10.), (text::Alignment::Right, 154.)]
+                {
+                    for y in [20., 38., 56.] {
+                        renderer.fill_text(
+                            text::Text {
+                                content: "Menu".to_owned(),
+                                bounds: Size::new(64., 20.),
+                                size: 15.into(),
+                                line_height: text::LineHeight::Absolute(20.into()),
+                                font: Font::DEFAULT,
+                                align_x: alignment,
+                                align_y: alignment::Vertical::Center,
+                                shaping: text::Shaping::Basic,
+                                wrapping: text::Wrapping::None,
+                            },
+                            Point::new(x, y),
+                            Color::WHITE,
+                            clip,
+                        );
+                    }
+                }
+            });
+            renderer.draw(
+                &mut frame.as_mut(),
+                &mut mask,
+                &viewport,
+                &[Rectangle::new(Point::ORIGIN, viewport.logical_size())],
+                Color::BLACK,
+            );
+            let mut painted = 0;
+            for (index, pixel) in frame.pixels().iter().enumerate() {
+                if pixel.red() != 0 {
+                    let y = index as u32 / width;
+                    assert!(
+                        (20 * scale..56 * scale).contains(&y),
+                        "paint below/above viewport at y={y}, scale={scale}"
+                    );
+                    painted += 1;
+                }
+            }
+            assert!(painted > 10, "visible labels must still render");
+        }
     }
 
     #[test]

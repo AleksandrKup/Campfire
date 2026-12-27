@@ -567,6 +567,7 @@ mod room {
     mod tests {
         network_cases!((room::tests);
             real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot,
+            chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in_order,
             outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked,
             real_quic_deleting_a_message_stops_new_downloads_without_leaving_the_room,
             real_quic_reactions_bind_actor_to_connection_and_remain_idempotent,

@@ -2,7 +2,7 @@
   "upstream": "https://github.com/Rikorose/DeepFilterNet",
   "revision": "7b14b895fe7fc42cab72b4a4c1e49c982bd6404b",
   "upstream_version": "0.5.7-pre",
-  "inference_runtime": "tract 0.21.4 (CPU)",
+  "inference_runtime": "tract 0.22.7 (CPU)",
   "license": "MIT OR Apache-2.0",
   "license_scope": "upstream code and model weights; pinned upstream README license section",
   "source_files": [

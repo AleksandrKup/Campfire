@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use campfire_application::chat::attachment_storage::{
-    AttachmentIoError, DownloadCancelled, DownloadStorage, PendingDownload,
+    AttachmentIoError, DownloadCancelled, DownloadStop, DownloadStorage, PendingDownload,
 };
 use campfire_domain::chat::{attachments::Attachment, valid_id};
 use sha2::{Digest, Sha256};
@@ -62,9 +62,9 @@ impl DownloadStorage for LocalAttachments {
     async fn begin_download(
         &self,
         expected: &Attachment,
-        cancelled: &(impl Fn() -> bool + Sync),
+        stop: &(impl Fn() -> Option<DownloadStop> + Sync),
     ) -> Result<Self::Pending, AttachmentIoError> {
-        PartialDownload::open_with(&self.root, expected, cancelled, |path| async move {
+        PartialDownload::open_with(&self.root, expected, stop, |path| async move {
             tokio::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -89,13 +89,13 @@ fn begin_error(error: anyhow::Error) -> AttachmentIoError {
 pub async fn begin_download_with_open<OpenFile>(
     store: &LocalAttachments,
     expected: &Attachment,
-    cancelled: &(impl Fn() -> bool + Sync),
+    stop: &(impl Fn() -> Option<DownloadStop> + Sync),
     open_file: impl FnOnce(PathBuf) -> OpenFile + Send,
 ) -> Result<PartialDownload, AttachmentIoError>
 where
     OpenFile: std::future::Future<Output = std::io::Result<tokio::fs::File>> + Send,
 {
-    PartialDownload::open_with(&store.root, expected, cancelled, open_file)
+    PartialDownload::open_with(&store.root, expected, stop, open_file)
         .await
         .map_err(begin_error)
 }
@@ -104,7 +104,7 @@ impl PartialDownload {
     async fn open_with<OpenFile>(
         root: &Path,
         expected: &Attachment,
-        cancelled: &(impl Fn() -> bool + Sync),
+        stop: &(impl Fn() -> Option<DownloadStop> + Sync),
         open_file: impl FnOnce(PathBuf) -> OpenFile,
     ) -> Result<Self>
     where
@@ -144,9 +144,11 @@ impl PartialDownload {
             digest: Sha256::new(),
             transfer_lock: lock,
         };
-        let prepared = partial.hash_prefix(expected.size, cancelled).await;
+        let prepared = partial.hash_prefix(expected.size, stop).await;
         if let Err(error) = prepared {
-            partial.finish_partial(cancelled()).await?;
+            partial
+                .finish_partial(stop() == Some(DownloadStop::Cancel))
+                .await?;
             return Err(error);
         }
         Ok(partial)
@@ -155,7 +157,7 @@ impl PartialDownload {
     async fn hash_prefix(
         &mut self,
         expected_size: u64,
-        cancelled: &(impl Fn() -> bool + Sync),
+        stop: &(impl Fn() -> Option<DownloadStop> + Sync),
     ) -> Result<()> {
         let metadata = self.file.metadata().await?;
         ensure!(
@@ -170,14 +172,14 @@ impl PartialDownload {
         let mut remaining = self.offset;
         let mut buffer = vec![0; 64 * 1024];
         while remaining > 0 {
-            ensure!(!cancelled(), DownloadCancelled);
+            ensure!(stop().is_none(), DownloadCancelled);
             let limit = remaining.min(buffer.len() as u64) as usize;
             let count = self.file.read(&mut buffer[..limit]).await?;
             ensure!(count > 0, "Частичная копия изменилась во время чтения");
             self.digest.update(&buffer[..count]);
             remaining -= count as u64;
         }
-        ensure!(!cancelled(), DownloadCancelled);
+        ensure!(stop().is_none(), DownloadCancelled);
         Ok(())
     }
 

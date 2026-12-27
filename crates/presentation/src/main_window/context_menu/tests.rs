@@ -70,6 +70,76 @@ fn dispatch(
     (messages, captured)
 }
 
+#[test]
+fn exit_confirmation_preserves_editor_focus_but_blocks_input_underneath() {
+    use iced::keyboard::{
+        Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    use iced::widget::text_input;
+    type Input =
+        text_input::State<<iced_tiny_skia::Renderer as iced::advanced::text::Renderer>::Paragraph>;
+    let editor = || -> TestElement {
+        text_input("", "draft")
+            .on_input(|_| Action::UnderlyingScroll)
+            .on_submit(Action::Dismiss)
+            .into()
+    };
+    let key = |key: Named, code: Code, modifiers: Modifiers| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modified_key: Key::Named(key),
+            physical_key: Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    let size = Size::new(360., 160.);
+    let mut tree = Tree::new(window_pointer(editor()).as_widget());
+    tree.children[0].state.downcast_mut::<Input>().focus();
+    let mut blocked = panel(editor(), Behavior::BehindModal);
+    tree.diff(blocked.as_widget());
+    let node = layout_element(&mut blocked, &mut tree, size);
+    for event in [
+        key(Named::Enter, Code::Enter, Modifiers::empty()),
+        key(Named::Enter, Code::Enter, Modifiers::CTRL),
+        Event::InputMethod(iced::advanced::input_method::Event::Commit("abc".into())),
+    ] {
+        let (actions, captured) = dispatch(
+            &mut blocked,
+            &mut tree,
+            &node,
+            event,
+            mouse::Cursor::Unavailable,
+        );
+        assert!(captured && actions.is_empty());
+    }
+    let escape = key(Named::Escape, Code::Escape, Modifiers::empty());
+    let (actions, captured) = dispatch(
+        &mut blocked,
+        &mut tree,
+        &node,
+        escape,
+        mouse::Cursor::Unavailable,
+    );
+    assert!(!captured && actions.is_empty());
+    let mut resumed = window_pointer(editor());
+    tree.diff(resumed.as_widget());
+    let node = layout_element(&mut resumed, &mut tree, size);
+    assert!(tree.children[0].state.downcast_ref::<Input>().is_focused());
+    let enter = key(Named::Enter, Code::Enter, Modifiers::empty());
+    let (actions, _) = dispatch(
+        &mut resumed,
+        &mut tree,
+        &node,
+        enter,
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(actions, [Action::Dismiss]);
+}
+
 fn menu_over_tiles(button: mouse::Button) -> TestElement {
     let base = mouse_area(row![trigger_tile(1, button), trigger_tile(2, button)].spacing(20))
         .on_scroll(|_| Action::UnderlyingScroll);

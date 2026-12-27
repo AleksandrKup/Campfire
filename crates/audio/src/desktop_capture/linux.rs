@@ -1,6 +1,6 @@
 use super::CaptureSource;
+use super::PacketOutput;
 use anyhow::{Context, Result, ensure};
-use bytes::Bytes;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
@@ -461,6 +461,7 @@ impl Monitor {
 /// snapshot is retained, and shutdown cancels a running pactl query as well.
 struct StreamCatalog {
     latest: Arc<Mutex<Option<Result<BTreeSet<Stream>>>>>,
+    retry_first_scan: bool,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -469,6 +470,7 @@ impl StreamCatalog {
     fn start(
         stop: Arc<AtomicBool>,
         refresh: Duration,
+        resuming: bool,
         mut scan: impl FnMut(&AtomicBool) -> Result<BTreeSet<Stream>> + Send + 'static,
     ) -> Result<Self> {
         let latest = Arc::new(Mutex::new(None));
@@ -488,13 +490,20 @@ impl StreamCatalog {
             })?;
         Ok(Self {
             latest,
+            retry_first_scan: resuming,
             stop,
             thread: Some(thread),
         })
     }
 
-    fn take(&self) -> Option<Result<BTreeSet<Stream>>> {
-        self.latest.try_lock().ok()?.take()
+    fn take(&mut self) -> Option<Result<BTreeSet<Stream>>> {
+        let result = self.latest.try_lock().ok()?.take()?;
+        // A resumed capture has no live monitors yet. Allow exactly one
+        // transient failure and let the next scheduled scan decide.
+        if std::mem::take(&mut self.retry_first_scan) && result.is_err() {
+            return None;
+        }
+        Some(result)
     }
 }
 
@@ -509,22 +518,27 @@ impl Drop for StreamCatalog {
 }
 
 pub(super) fn run(
-    source: PreparedSource,
-    sender: tokio::sync::mpsc::Sender<Bytes>,
-    stop: Arc<AtomicBool>,
+    source: Arc<PreparedSource>,
+    output: PacketOutput,
+    active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
+    resuming: bool,
 ) -> Result<()> {
-    let catalog = StreamCatalog::start(stop.clone(), CATALOG_REFRESH, move |stop| {
-        streams(&source, stop)
-    })?;
-    run_capture(sender, stop, dropped_packets, catalog, Monitor::start)
+    // Stopping this catalog must not stop the outer worker waiting for new viewers.
+    let catalog = StreamCatalog::start(
+        Arc::new(AtomicBool::new(false)),
+        CATALOG_REFRESH,
+        resuming,
+        move |stop| streams(&source, stop),
+    )?;
+    run_capture(output, active, dropped_packets, catalog, Monitor::start)
 }
 
 fn run_capture(
-    sender: tokio::sync::mpsc::Sender<Bytes>,
-    stop: Arc<AtomicBool>,
+    output: PacketOutput,
+    active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
-    catalog: StreamCatalog,
+    mut catalog: StreamCatalog,
     mut open_monitor: impl FnMut(&Stream) -> Result<Monitor>,
 ) -> Result<()> {
     let session = rand::random::<u64>();
@@ -532,10 +546,10 @@ fn run_capture(
     let mut monitors = BTreeMap::<Stream, Monitor>::new();
     let mut last_catalog_success = None;
     let mut next_packet = Instant::now();
-    while !stop.load(Ordering::Relaxed) && !sender.is_closed() {
+    while active() && !output.sender.is_closed() {
         if let Some(result) = catalog.take() {
             let selected = match result {
-                Err(_) if stop.load(Ordering::Relaxed) => break,
+                Err(_) if !active() => break,
                 Ok(selected) => {
                     last_catalog_success = Some(Instant::now());
                     Some(selected)
@@ -577,7 +591,7 @@ fn run_capture(
                 );
             }
             sequence = sequence.wrapping_add(1);
-            if !super::submit_packet(&sender, packet, &dropped_packets) {
+            if !active() || !super::submit_packet(&output, packet, &dropped_packets) {
                 break;
             }
         }
@@ -591,6 +605,34 @@ fn run_capture(
         std::thread::sleep(next_packet.saturating_duration_since(now));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_resumed_catalog_can_retry_its_first_failed_scan() {
+    let failure = || Err(anyhow::anyhow!("transient catalog error"));
+    for (resuming, recovered) in [(true, true), (true, false), (false, false)] {
+        let latest = Arc::new(Mutex::new(None));
+        let mut catalog = StreamCatalog {
+            latest: latest.clone(),
+            retry_first_scan: resuming,
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        assert!(catalog.take().is_none());
+        *latest.lock().unwrap() = Some(failure());
+        if !resuming {
+            assert!(catalog.take().unwrap().is_err());
+            continue;
+        }
+        assert!(catalog.take().is_none());
+        *latest.lock().unwrap() = Some(if recovered {
+            Ok(BTreeSet::new())
+        } else {
+            failure()
+        });
+        assert_eq!(catalog.take().unwrap().is_ok(), recovered);
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -629,7 +671,8 @@ pub(super) mod fixture_cases {
         let monitor_ready = Arc::new(AtomicBool::new(false));
         let ready = monitor_ready.clone();
         let mut scans = 0;
-        let catalog = StreamCatalog::start(stop.clone(), Duration::from_millis(20), move |stop| {
+        let refresh = Duration::from_millis(20);
+        let catalog = StreamCatalog::start(stop.clone(), refresh, false, move |stop| {
             scans += 1;
             if scans == 2 {
                 while !ready.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
@@ -674,8 +717,12 @@ pub(super) mod fixture_cases {
         let capturing = stop.clone();
         let capture = std::thread::spawn(move || {
             run_capture(
-                sender,
-                capturing,
+                PacketOutput {
+                    sender,
+                    audience: 17,
+                    stopped: capturing.clone(),
+                },
+                &|| !capturing.load(Ordering::Relaxed),
                 Arc::new(AtomicU64::new(0)),
                 catalog,
                 |_| {
@@ -689,7 +736,9 @@ pub(super) mod fixture_cases {
         let mut audible_while_scanning = 0;
         let mut valid_packets = true;
         while Instant::now() < deadline && audible_while_scanning < 80 {
-            if let Ok(packet) = received.try_recv() {
+            if let Ok(captured) = received.try_recv() {
+                let packet = captured.bytes;
+                valid_packets &= captured.audience == 17;
                 if !crate::screen_audio::ScreenAudioInput::is_packet(&packet) {
                     valid_packets = false;
                     break;

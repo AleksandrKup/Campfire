@@ -25,6 +25,8 @@ function Export-ThirdPartyNotices([string]$Target, [string]$PlatformName, [strin
     # Exact paths/versions make inclusion deliberate, including native wrappers
     # which are workspace members but contain third-party sources and models.
     $localPackages = @{
+        'iced_tiny_skia' = @{ version='0.14.1'; path='vendor/iced_tiny_skia' }
+        'cryoglyph' = @{ version='0.1.0'; path='vendor/cryoglyph' }
         'noq-udp' = @{ version='1.4.1'; path='vendor/noq-udp' }
         'igd-next' = @{ version='0.18.0'; path='vendor/igd-next' }
         'moq-video' = @{ version='0.1.23'; path='vendor/moq-video' }

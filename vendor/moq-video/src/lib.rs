@@ -95,6 +95,15 @@ mod worker;
 #[cfg(target_os = "windows")]
 mod mf;
 
+/// Keep Media Foundation active while a worker changes codecs or goes idle.
+/// Each codec still owns its per-thread initialization. Running the closure
+/// without an extra reference keeps software paths usable on Windows N.
+#[cfg(target_os = "windows")]
+pub fn with_media_foundation<T>(worker: impl FnOnce() -> T) -> T {
+	let _runtime = mf::ComGuard::new().ok();
+	worker()
+}
+
 #[cfg(all(target_os = "linux", feature = "v4l2"))]
 mod v4l2;
 

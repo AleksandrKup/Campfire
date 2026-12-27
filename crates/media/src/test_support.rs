@@ -7,7 +7,9 @@ pub use crate::media::codec_workers::tests::panicking_job_releases_its_codec_and
 pub use crate::media::codec_workers::tests::parked_codec_expires_even_while_the_next_view_waits_for_packets;
 pub use crate::media::codec_workers::tests::reuses_one_idle_worker_and_drops_its_codec_on_the_same_thread;
 pub use crate::media::codec_workers::tests::simultaneous_views_keep_only_one_idle_worker_and_release_each_codec;
+pub use crate::media::screen::bitrate::fixture::gaps_use_arrival_order_and_missing_audio_includes_the_ends;
 pub use crate::media::screen::bitrate::fixture::impaired_voice_video;
+pub use crate::media::screen::bitrate::fixture::screen_audio_is_opt_in_and_the_template_matches_the_receiver;
 pub use crate::media::screen::bitrate::tests::a_brief_loss_recovers_only_the_bitrate_recently_sent_to_one_viewer;
 pub use crate::media::screen::bitrate::tests::a_clean_static_scene_ends_the_loss_episode_before_motion_returns;
 pub use crate::media::screen::bitrate::tests::a_clear_path_ramps_up_to_the_configured_maximum;
@@ -89,6 +91,7 @@ pub use crate::media::video::tests::p2p::pacer_skips_missed_intervals_after_an_e
 pub use crate::media::video::tests::p2p::two_viewers_decode_without_polling_either_window;
 #[cfg(target_os = "linux")]
 pub use crate::media::video::tests::received_keyframe_preview_decodes_in_the_codec_worker;
+pub use crate::media::video::tests::synthetic_red_keyframe;
 pub use crate::media::video::tests::video_packets_preserve_native_resolution_and_reject_bad_headers;
 
 pub fn decoded_frame(

@@ -2,6 +2,12 @@
 
 /// Dropping the handle detaches the visuals and their animations.
 pub trait Layer {
+    /// Change the visible rectangles of the same artwork before the next
+    /// placement. Return false to request a fresh layer from the scene.
+    fn reclip(&mut self, _regions: &[super::TileBounds]) -> bool {
+        false
+    }
+
     /// Update the position or modal veil without rasterizing the artwork again.
     fn place(&mut self, bounds: super::TileBounds, zoom: f32, opacity: f32) -> bool;
 }
@@ -58,10 +64,27 @@ impl Curve {
     }
 }
 
+/// The compositor keeps these extents after releasing the CPU bitmap.
+pub struct SweptBounds {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl SweptBounds {
+    pub fn intersects(&self, area: &super::TileBounds) -> bool {
+        self.right > area.x
+            && self.left < area.x + area.width
+            && self.bottom > area.y
+            && self.top < area.y + area.height
+    }
+}
+
 impl Sprite {
     /// Conservative swept bounds. A sprite crossing two visible regions
     /// shares its bitmap but needs a visual in each region.
-    pub fn intersects(&self, area: &super::TileBounds) -> bool {
+    pub fn swept_bounds(&self) -> SweptBounds {
         let (left, right) = self.left.range();
         let (top, bottom) = self.top.range();
         let width = self.width as f32 / DENSITY;
@@ -71,9 +94,11 @@ impl Sprite {
         } else {
             0.
         };
-        right + width + margin > area.x
-            && left - margin < area.x + area.width
-            && bottom + height + margin > area.y
-            && top - margin < area.y + area.height
+        SweptBounds {
+            left: left - margin,
+            top: top - margin,
+            right: right + width + margin,
+            bottom: bottom + height + margin,
+        }
     }
 }

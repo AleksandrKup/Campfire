@@ -190,8 +190,7 @@ pub(super) fn title<Rooms, Exporter>(
         .filter(|player| player.id == id)?;
     let name = state
         .members
-        .iter()
-        .find(|member| member.id == player.target.peer)
+        .find(&player.target.peer)
         .map_or(state.copy.call.stream, |member| member.name.as_str());
     Some(format!("{name} · Campfire"))
 }

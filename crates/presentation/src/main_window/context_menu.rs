@@ -10,6 +10,7 @@ const WINDOW_MARGIN: f32 = 8.0;
 
 enum Behavior<'a, Message> {
     WindowPointer(Box<dyn Fn(Message, Point) -> Message + 'a>),
+    BehindModal,
     Position(Point),
     Dismiss(Box<dyn Fn() -> Message + 'a>),
     Trigger(mouse::Button, Box<dyn Fn(Point) -> Message + 'a>),
@@ -23,13 +24,18 @@ struct Panel<'a, Message, Renderer> {
 
 /// Resolve menu anchors at the window boundary, before scrollable widgets add
 /// their content offsets to the cursor passed to their children.
-pub(super) fn with_window_pointer<'a, Message: 'a>(
+pub(super) fn window_input<'a, Message: 'a>(
     content: Element<'a, Message>,
+    behind_modal: bool,
     remap: impl Fn(Message, Point) -> Message + 'a,
 ) -> Element<'a, Message> {
     Element::new(Panel {
         content,
-        behavior: Behavior::WindowPointer(Box::new(remap)),
+        behavior: if behind_modal {
+            Behavior::BehindModal
+        } else {
+            Behavior::WindowPointer(Box::new(remap))
+        },
     })
 }
 
@@ -162,6 +168,21 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        // Keep the focused editor and scroll position intact. Opaque alone
+        // does not prevent keyboard, IME or wheel input reaching the back layer.
+        if matches!(self.behavior, Behavior::BehindModal) && !matches!(event, Event::Window(_)) {
+            if !matches!(
+                event,
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                })
+            ) {
+                shell.capture_event();
+            }
+            // Escape is routed by the window subscription to CancelExit.
+            return;
+        }
         if let Behavior::WindowPointer(remap) = &self.behavior
             && matches!(
                 event,
@@ -251,7 +272,7 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
                     return;
                 }
             }
-            Behavior::Position(_) | Behavior::WindowPointer(_) => {}
+            Behavior::Position(_) | Behavior::WindowPointer(_) | Behavior::BehindModal => {}
             Behavior::ButtonAnchor(position) => {
                 let bounds = layout.bounds();
                 position.set(Point::new(bounds.x, bounds.y + bounds.height));
@@ -312,7 +333,7 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
         renderer: &Renderer,
     ) -> mouse::Interaction {
         let content = layout.children().next().unwrap();
-        if !cursor.is_over(content.bounds()) {
+        if matches!(self.behavior, Behavior::BehindModal) || !cursor.is_over(content.bounds()) {
             return mouse::Interaction::None;
         }
         let interaction = self.content.as_widget().mouse_interaction(
@@ -338,6 +359,9 @@ impl<Message, Renderer: iced::advanced::Renderer> Widget<Message, Theme, Rendere
         viewport: &Rectangle,
         translation: iced::Vector,
     ) -> Option<iced::advanced::overlay::Element<'a, Message, Theme, Renderer>> {
+        if matches!(self.behavior, Behavior::BehindModal) {
+            return None;
+        }
         self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout.children().next().unwrap(),

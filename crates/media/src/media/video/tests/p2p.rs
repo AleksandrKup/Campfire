@@ -251,11 +251,11 @@ fn send_video(host: &RoomHandle, frame_count: u64) -> Result<()> {
         frame.timestamp =
             moq_net::Timestamp::from_micros(frame_index * 1_000_000 / u64::from(FRAME_RATE))?;
         for packet in encoder.encode(&frame)? {
-            host.screen.blocking_send(packet)?;
+            host.screen.blocking_send(packet.into())?;
         }
     }
     for packet in encoder.flush()? {
-        host.screen.blocking_send(packet)?;
+        host.screen.blocking_send(packet.into())?;
     }
     Ok(())
 }
@@ -388,7 +388,7 @@ pub fn two_viewers_decode_without_polling_either_window() -> Result<()> {
         .iter()
         .map(|viewer| {
             let player = Player::new();
-            viewer.screen_delivery.watch(&source, player.input());
+            viewer.screen_delivery.watch(&source, player.input(), None);
             player
         })
         .collect();

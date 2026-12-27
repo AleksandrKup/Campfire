@@ -1,12 +1,12 @@
 use super::{
-    ChatMessage, HistoryRecord, HistoryStorage, Reply, decode_record, ensure_regular_or_missing,
+    ChatMessage, HistoryRecord, HistoryStorage, Reply, decode_record,
     records::{RecordLine, read_record_line},
 };
 use anyhow::Result;
 use campfire_domain::chat::{channels::TextChannel, identity::MessageKey};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
 };
@@ -69,11 +69,10 @@ impl Index {
     ) -> bool {
         let key = MessageKey::from(message);
         let rows = &mut self.channels[slot(message.channel)];
-        if self.positions.contains_key(&key) {
+        let Entry::Vacant(position) = self.positions.entry(key.clone()) else {
             return false;
-        }
-        self.positions
-            .insert(key.clone(), (message.channel, rows.len()));
+        };
+        position.insert((message.channel, rows.len()));
         rows.push(Row {
             key,
             offset,
@@ -91,6 +90,8 @@ impl Index {
 
     fn rebuild_positions(&mut self) {
         self.positions.clear();
+        self.positions
+            .reserve(self.channels.iter().map(Vec::len).sum());
         for channel in TextChannel::ALL {
             for (ordinal, row) in self.channels[slot(channel)].iter().enumerate() {
                 self.positions.insert(row.key.clone(), (channel, ordinal));
@@ -115,30 +116,12 @@ impl<R: Reply> Default for Startup<R> {
 }
 
 impl<R: Reply> HistoryStorage<R> {
-    fn timeline_reader(&self, room: &str) -> Result<Option<BufReader<File>>> {
-        let path = self.room_path(room)?;
-        ensure_regular_or_missing(&path)?;
-        match File::open(path) {
-            Ok(file) => Ok(Some(BufReader::new(file))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub fn build_timeline(&self, room: &str) -> Result<Startup<R>> {
         // Snapshot queued messages before opening the file. A retry can commit
         // in the meantime, in which case the disk record takes precedence.
         let pending = self.pending_room_messages(room);
         let mut startup = Startup::default();
-        let reader = match self.timeline_reader(room) {
-            Ok(reader) => reader,
-            Err(error) if pending.is_empty() => return Err(error),
-            Err(error) => {
-                eprintln!("history read while messages are pending: {error:#}");
-                None
-            }
-        };
-        if let Some(mut reader) = reader {
+        if let Some(mut reader) = self.snapshot_reader(room, &pending)? {
             let checkpoint = self.timeline_checkpoint(room, &mut reader)?;
             startup.index = checkpoint.index.clone();
             for channel in TextChannel::ALL {
@@ -166,19 +149,29 @@ impl<R: Reply> HistoryStorage<R> {
     }
 
     pub fn timeline_rows(&self, room: &str, rows: &[Row]) -> Result<Vec<HistoryRecord<R>>> {
-        let pending = self.pending_room_messages(room);
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let queued = self.pending_room_messages(room);
+        let pending: HashMap<_, _> = queued
+            .iter()
+            .map(|record| {
+                let message = &record.message;
+                (
+                    (message.author.as_str(), message.id.as_str()),
+                    record.as_ref(),
+                )
+            })
+            .collect();
         let mut reader = match self.timeline_reader(room) {
             Ok(reader) => reader,
             Err(error) if pending.is_empty() => return Err(error),
             Err(_) => None,
         };
         let mut checkpoint = None;
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(rows.len());
         for row in rows {
-            if let Some(record) = pending
-                .iter()
-                .find(|record| row.key.matches(&record.message))
-            {
+            if let Some(record) = pending.get(&(row.key.author(), row.key.id())) {
                 found.push((**record).clone());
                 continue;
             }
@@ -251,5 +244,25 @@ impl Index {
                 RecordLine::End => return Ok(()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_index_keys_round_trip_and_keep_independent_authors() {
+        let original = r#"{"channels":[[{"key":{"author":"one","id":"same"},"offset":0,"received_at":3,"deleted":false},{"key":{"author":"two","id":"same"},"offset":155,"received_at":4,"deleted":false}],[],[]]}"#;
+        let mut checkpoint: Index = serde_json::from_str(original).unwrap();
+        checkpoint.rebuild_positions();
+        let mut session = checkpoint.clone();
+        let first = MessageKey::from_parts("one", "same");
+        let second = MessageKey::from_parts("two", "same");
+        assert_eq!(session.row(&second).unwrap().offset, Some(155));
+        session.mark_deleted(&first);
+        assert!(session.row(&first).unwrap().deleted);
+        assert!(!session.row(&second).unwrap().deleted);
+        assert_eq!(serde_json::to_string(&checkpoint).unwrap(), original);
     }
 }

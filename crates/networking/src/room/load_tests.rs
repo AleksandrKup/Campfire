@@ -9,6 +9,7 @@ use std::{
 
 fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        id: crate::identifiers::random_id(),
         channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,
@@ -219,14 +220,15 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
         }
     };
     std::fs::write(original, b"changed after offer").unwrap();
+    let request = crate::files::DownloadRequest::from(attachment.clone());
+    let transfer = request.progress();
     handles[1]
         .commands
         .blocking_send(Command::Download {
             peer: author,
-            attachment: attachment.clone(),
+            request,
         })
         .unwrap();
-    let mut transfer: Option<std::sync::Arc<crate::files::progress::TransferProgress>> = None;
     loop {
         match handles[1]
             .events
@@ -240,7 +242,7 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
                         .starts_with(root.join("1/DataCampfire/Files").canonicalize().unwrap())
                 );
                 assert_eq!(std::fs::read(path).unwrap(), payload);
-                let snapshot = transfer.as_ref().unwrap().snapshot();
+                let snapshot = transfer.snapshot();
                 assert_eq!(
                     snapshot.phase,
                     crate::files::progress::TransferPhase::Complete
@@ -248,7 +250,6 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
                 assert_eq!(snapshot.transferred, payload.len() as u64);
                 break;
             }
-            Event::DownloadStarted { progress, .. } => transfer = Some(progress),
             Event::Status(Notice::DownloadFailed) => panic!("Attachment download failed"),
             _ => {}
         }
@@ -291,8 +292,22 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
     .pack()
     .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while handles[0].video_send_pressure.feedback().viewers != 1 {
+        assert!(std::time::Instant::now() < deadline, "Missing watcher");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A delayed queue may still contain the former source's last IDR.
+    let mut previous = crate::video_wire::EncodedVideoPacket::parse(keyframe.clone()).unwrap();
+    previous.session = 9;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stale = crate::video_wire::CapturedVideo::new(previous.pack().unwrap(), stopped);
+    stop.send(true).unwrap();
+    handles[0].screen.blocking_send(stale).unwrap();
     loop {
-        handles[0].screen.blocking_send(keyframe.clone()).unwrap();
+        handles[0]
+            .screen
+            .blocking_send(keyframe.clone().into())
+            .unwrap();
         if let Ok((_, packet)) = handles[1]
             .screen_events
             .recv_timeout(Duration::from_millis(100))
@@ -316,7 +331,10 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
         }
         .pack()
         .unwrap();
-        handles[0].screen.blocking_send(frame.clone()).unwrap();
+        handles[0]
+            .screen
+            .blocking_send(frame.clone().into())
+            .unwrap();
         let (_, received) = handles[1]
             .screen_events
             .recv_timeout(Duration::from_secs(2))
@@ -329,10 +347,20 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
     let mut sound = vec![0; 980];
     sound[..4].copy_from_slice(b"CFA2");
     let sound = Bytes::from(sound);
-    handles[0]
-        .system_audio
-        .blocking_send(sound.clone())
-        .unwrap();
+    let audience = handles[0].video_send_pressure.audio_audience().unwrap();
+    // Stale data after a complete unsubscribe, then after a source switch
+    // with an unchanged audience. Neither packet may reach the listener.
+    for (generation, stopped) in [(audience.wrapping_sub(1), false), (audience, true)] {
+        let mut stale = sound.to_vec();
+        stale[4] = 9;
+        let packet = campfire_audio::desktop_capture::CapturedAudio::fixture(
+            generation,
+            stopped,
+            stale.into(),
+        );
+        handles[0].system_audio.blocking_send(packet).unwrap();
+    }
+    handles[0].send_screen_audio(sound.clone()).unwrap();
     let (_, received) = handles[1]
         .system_audio_events
         .recv_timeout(Duration::from_secs(3))
@@ -345,6 +373,20 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
             .is_err(),
         "Audio leaked to a participant who is not watching"
     );
+    assert!(
+        handles[1].system_audio_events.try_recv().is_err(),
+        "Late audio from the old audience"
+    );
+    for member in &handles[2..] {
+        assert!(
+            member.screen_events.try_recv().is_err(),
+            "Unexpected video at a non-viewer"
+        );
+        assert!(
+            member.system_audio_events.try_recv().is_err(),
+            "Unexpected audio at a non-viewer"
+        );
+    }
     crate::load_profile::record_phase(crate::load_profile::Phase::MediaReady);
     let mut bad_invite = invite;
     bad_invite.secret = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());

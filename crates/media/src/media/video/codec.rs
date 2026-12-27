@@ -16,6 +16,7 @@ use super::is_keyframe;
 use super::{EncodedVideoPacket, validate_dimensions};
 use campfire_networking::video_wire::VideoCodec;
 
+mod first_picture;
 mod parameters;
 use parameters::PacketParameters;
 
@@ -180,14 +181,30 @@ impl VideoEncoder {
         let _ = self.inner.cut();
     }
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<Bytes>> {
-        let backend = self.inner.name().to_owned();
         let output = self.inner.encode(frame).with_context(|| {
+            let backend = self.inner.name();
             format!(
                 "Ошибка кодировщика {backend}. Можно выбрать другой режим в настройках трансляции"
             )
         })?;
         self.pack(output)
     }
+    pub(crate) fn encode_for_share(
+        &mut self,
+        frame: &Frame,
+        flush_if_buffered: bool,
+    ) -> Result<Vec<Bytes>> {
+        let packets = self.encode(frame)?;
+        if !packets.is_empty() || !flush_if_buffered {
+            return Ok(packets);
+        }
+        // A hardware encoder can buffer the only input on a static screen.
+        // Drain once at start/recovery, never once per ordinary predicted frame.
+        let packets = self.drain_packets()?;
+        self.request_keyframe();
+        Ok(packets)
+    }
+
     pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {
         self.inner
             .set_bitrate(moq_net::bandwidth::Rate::from_bps(bits_per_second))?;
@@ -232,14 +249,17 @@ impl VideoEncoder {
         self.drain_packets()
     }
 
-    pub(crate) fn is_reusable(&self) -> bool {
-        self.backend_name() == "mediafoundation"
+    /// On a planned stop, let an asynchronous MFT finish outstanding GPU
+    /// work on its owner thread. The retiring audience must not see the
+    /// tail. A driver error falls back to the backend's cancellation path.
+    pub(crate) fn retire(self) {
+        if self.is_reusable() {
+            let _ = self.inner.finish();
+        }
     }
 
-    pub(crate) fn park(mut self, idle: &mut IdleCodec<Self>) {
-        if self.is_reusable() && self.inner.flush().is_ok() {
-            idle.store(self);
-        }
+    pub(crate) fn is_reusable(&self) -> bool {
+        self.backend_name() == "mediafoundation"
     }
 }
 
@@ -360,6 +380,7 @@ pub struct VideoDecoder {
     session: Option<u64>,
     last: Option<u64>,
     waiting_key: bool,
+    first_picture: first_picture::FirstPicture,
     skipped_packets: u64,
     id: u64,
     cpu_presentation: Arc<AtomicBool>,
@@ -373,6 +394,7 @@ impl VideoDecoder {
             session: None,
             last: None,
             waiting_key: true,
+            first_picture: first_picture::FirstPicture::default(),
             skipped_packets: 0,
             id: 0,
             cpu_presentation: Arc::new(AtomicBool::new(false)),
@@ -475,7 +497,8 @@ impl VideoDecoder {
             );
             self.waiting_key = true;
         }
-        if self.waiting_key {
+        let opening = self.waiting_key;
+        if opening {
             if !packet.keyframe {
                 self.skipped_packets = self.skipped_packets.saturating_add(1);
                 return Ok(vec![]);
@@ -539,22 +562,32 @@ impl VideoDecoder {
         self.last = Some(packet.sequence);
         let decoder = &mut self.inner.as_mut().context("Декодер не запущен")?.inner;
         let hardware = decoder.name() != "openh264";
-        let mut frames = decoder
-            .decode(
-                &packet.payload,
-                moq_net::Timestamp::from_micros(packet.timestamp)?,
-                packet.keyframe,
-            )
+        let timestamp = moq_net::Timestamp::from_micros(packet.timestamp)?;
+        let mut run = |step| {
+            match step {
+                first_picture::Step::Submit => {
+                    decoder.decode(&packet.payload, timestamp, packet.keyframe)
+                }
+                first_picture::Step::Drain => decoder.flush(),
+            }
             .map_err(|error| {
                 if hardware {
                     anyhow::Error::new(DecoderBackendFailure(error.into()))
                 } else {
                     error.into()
                 }
-            })?;
-        if drain && frames.is_empty() {
-            frames = decoder.flush()?;
-        }
+            })
+        };
+        let frames = if hardware && !drain {
+            self.first_picture.decode(opening, run)?
+        } else {
+            let frames = run(first_picture::Step::Submit)?;
+            if drain && frames.is_empty() {
+                run(first_picture::Step::Drain)?
+            } else {
+                frames
+            }
+        };
         for frame in &frames {
             let size = frame.size();
             validate_dimensions(size.width, size.height)?;

@@ -2,7 +2,6 @@ use super::{Controller, DesktopRoomWorkspace, Intent};
 use crate::profile_settings::{Settings, persist_preferences};
 use campfire_application::{
     devices::AudioDevices,
-    room::RoomEvent,
     session::QueueUnavailable,
     voice::settings::{
         CaptureEffects, InputProcessing, MicrophoneLevel, MicrophoneMonitor, MonitorState,
@@ -219,45 +218,104 @@ fn write(settings: &mut Settings, preferences: &Preferences) {
 impl Controller {
     pub(super) fn save_voice_preferences(
         &mut self,
-        mut preferences: Preferences,
+        preferences: Preferences,
     ) -> Result<(), SaveError> {
-        preferences.normalize();
-        let previous = read(&self.settings);
-        if previous == preferences {
-            return Ok(());
-        }
-        if let Some(session) = &mut self.room {
-            let state = session.voice.state();
-            let changed =
-                session
-                    .voice
-                    .change_devices(&session.connection, &previous, &preferences);
-            if session.voice.state() != state {
-                self.output
-                    .send(RoomEvent::VoiceChanged(session.voice.state()));
-            }
-            changed?;
-        }
+        let room = self.room.as_mut();
+        let path = &self.paths.settings;
+        save_selection(
+            &mut self.settings,
+            preferences,
+            move |previous, next| {
+                let change = match room {
+                    Some(session) => {
+                        session
+                            .voice
+                            .prepare_devices(&session.connection, previous, next)?
+                    }
+                    None => None,
+                };
+                Ok(move || {
+                    if let Some(change) = change {
+                        change.commit();
+                    }
+                })
+            },
+            |settings| {
+                persist_preferences(path, settings).map_err(|error| {
+                    eprintln!("voice settings: {error:#}");
+                    SaveError::Persist
+                })
+            },
+        )
+    }
+}
 
-        write(&mut self.settings, &preferences);
-        match persist_preferences(&self.paths.settings, &self.settings) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                eprintln!("voice settings: {error:#}");
-                write(&mut self.settings, &previous);
-                if let Some(session) = &mut self.room
-                    && session
-                        .voice
-                        .change_devices(&session.connection, &preferences, &previous)
-                        .is_err()
-                {
-                    session.voice.stop(&session.connection);
-                    self.output
-                        .send(RoomEvent::VoiceChanged(session.voice.state()));
+fn save_selection<Activate: FnOnce()>(
+    settings: &mut Settings,
+    mut next: Preferences,
+    prepare: impl FnOnce(&Preferences, &Preferences) -> Result<Activate, SaveError>,
+    persist: impl FnOnce(&Settings) -> Result<(), SaveError>,
+) -> Result<(), SaveError> {
+    next.normalize();
+    let previous = read(settings);
+    if previous == next {
+        return Ok(());
+    }
+    let activate = prepare(&previous, &next)?;
+    write(settings, &next);
+    if let Err(error) = persist(settings) {
+        write(settings, &previous);
+        return Err(error);
+    }
+    activate();
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_device_selection_keeps_the_saved_headset_and_never_activates_speakers() {
+    use std::cell::Cell;
+    for failure in [Some(SaveError::InputDevice), Some(SaveError::Persist), None] {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "name": "Test",
+            "input_device": "headset mic",
+            "output_device": "headset",
+        }))
+        .unwrap();
+        let original = read(&settings);
+        let mut next = original.clone();
+        next.input_device = "usb mic".into();
+        next.output_device = "speakers".into();
+        let active = Cell::new("headset");
+        let saved = Cell::new(false);
+        let result = save_selection(
+            &mut settings,
+            next.clone(),
+            |_, requested| {
+                assert_eq!(requested.output_device, "speakers");
+                if failure == Some(SaveError::InputDevice) {
+                    return Err(SaveError::InputDevice);
                 }
-                Err(SaveError::Persist)
-            }
-        }
+                Ok(|| {
+                    assert!(saved.get());
+                    active.set("speakers");
+                })
+            },
+            |pending| {
+                assert_ne!(failure, Some(SaveError::InputDevice));
+                assert_eq!(pending.output_device, "speakers");
+                assert_eq!(active.get(), "headset");
+                if failure == Some(SaveError::Persist) {
+                    return Err(SaveError::Persist);
+                }
+                saved.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.err(), failure);
+        let expected = if failure.is_some() { original } else { next };
+        assert_eq!(read(&settings), expected);
+        assert_eq!(active.get(), expected.output_device);
     }
 }
 

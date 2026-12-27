@@ -164,9 +164,52 @@ pub(crate) async fn interrupted_transfer_resumes_a_saved_prefix_and_excludes_it_
         std::fs::read(fixture.partial()).unwrap(),
         fixture.payload[..32 * 1024]
     );
+    // Closing a room during prefix hashing or while waiting for the next chunk
+    // must release the file lock and preserve all verified bytes for the next try.
+    let paused = fixture.progress();
+    paused.pause_download();
+    assert!(
+        receive_download(
+            tokio::io::empty(),
+            &fixture.attachment,
+            fixture.root.clone(),
+            &paused
+        )
+        .await
+        .is_err()
+    );
+    let prefix = 32 * 1024;
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..prefix]
+    );
+    let paused = fixture.progress();
+    let (mut writer, reader) = tokio::io::duplex(8192);
+    let response = fixture.response(Some(prefix as u64), &fixture.payload[prefix..prefix + 1024]);
+    let pause = async {
+        writer.write_all(response.get_ref()).await.unwrap();
+        while paused.snapshot().transferred < (prefix + 1024) as u64 {
+            tokio::task::yield_now().await;
+        }
+        paused.pause_download();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            receive_download(reader, &fixture.attachment, fixture.root.clone(), &paused),
+            pause
+        )
+    })
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    let prefix = prefix + 1024;
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..prefix]
+    );
     let resumed = fixture.progress();
     let path = receive_download(
-        fixture.response(Some(32 * 1024), &fixture.payload[32 * 1024..]),
+        fixture.response(Some(prefix as u64), &fixture.payload[prefix..]),
         &fixture.attachment,
         fixture.root.clone(),
         &resumed,
@@ -177,7 +220,7 @@ pub(crate) async fn interrupted_transfer_resumes_a_saved_prefix_and_excludes_it_
     assert!(!fixture.partial().exists());
     let state = resumed.snapshot();
     assert_eq!(state.phase, TransferPhase::Complete);
-    assert_eq!(state.resumed, 32 * 1024);
+    assert_eq!(state.resumed, prefix as u64);
     assert_eq!(state.transferred, fixture.attachment.size);
     let progress = TransferProgress::new(100);
     progress.resume_from(80);
@@ -316,12 +359,12 @@ pub(crate) async fn concurrent_downloads_and_final_file_races_never_overwrite_co
     let fixture = Fixture::new(100);
     let storage = LocalAttachments::new(fixture.root.clone());
     let partial = storage
-        .begin_download(&fixture.attachment, &|| false)
+        .begin_download(&fixture.attachment, &|| None)
         .await
         .unwrap();
     assert!(
         storage
-            .begin_download(&fixture.attachment, &|| false)
+            .begin_download(&fixture.attachment, &|| None)
             .await
             .is_err()
     );
@@ -340,8 +383,23 @@ pub(crate) async fn explicit_cancellation_discards_a_preexisting_prefix_and_does
  {
     let fixture = Fixture::new(100);
     fixture.seed(&fixture.payload[..30]);
-    let progress = fixture.progress();
-    progress.cancel();
+    // Cancel in the session before the room actor even dequeues the request.
+    let request = super::DownloadRequest::from(fixture.attachment.clone());
+    let storage = LocalAttachments::new(fixture.root.clone());
+    assert!(!request.discard_cancelled(&storage).await);
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..30]
+    );
+    request.progress().cancel();
+    let progress = request.progress();
+    progress.pause_download();
+    assert!(request.discard_cancelled(&storage).await);
+    assert!(progress.is_cancelled());
+    assert!(!fixture.partial().exists());
+
+    // The same early cancellation must win if the worker has already started.
+    fixture.seed(&fixture.payload[..30]);
     assert!(
         receive_download(
             fixture.response(Some(30), &fixture.payload[30..]),

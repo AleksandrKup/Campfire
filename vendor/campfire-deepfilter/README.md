@@ -17,7 +17,7 @@ filter.process(&mono_frame_480, &mut enhanced_frame_480)?;
 - `new()` is expensive. Create and retain the instance on the dedicated capture
   processing worker before opening a microphone stream. Never initialize or run
   inference in a CPAL/WASAPI callback or the GUI thread.
-- **Thread affinity:** tract 0.21.4 stores `Rc<Tensor>` in `TValue`; this object is
+- **Thread affinity:** tract 0.22.7 stores `Rc<Tensor>` in `TValue`; this object is
   not `Send`/`Sync`. Construct, process and destroy it on its owning worker. Send
   PCM and settings between threads; do not move a prepared model through a
   channel and do not add `unsafe impl Send`. This crate adds no worker of its own.
@@ -70,7 +70,7 @@ The existing capture pipeline decides which other stages precede/follow NS.
 
 Source: [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet), revision
 `7b14b895fe7fc42cab72b4a4c1e49c982bd6404b`, libDF `0.5.7-pre`; tract pinned to
-`0.21.4`. This is a fixed upstream main revision, not the older release v0.5.6.
+`0.22.7` for Campfire. The original source revision and model are unchanged.
 The model is `DeepFilterNet3_onnx.tar.gz` from the same commit, SHA-256
 `c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616`.
 
@@ -96,6 +96,8 @@ Local modifications to those files:
    immediately; only changes to an already running stream are smoothed.
 8. Add an explicit in-place audio-history clear for temporary bypass/gaps,
    including analysis/synthesis overlap, both spectral FIFOs and skip state.
+9. Adapt graph symbols and array reshaping to the patched tract 0.22.7 and
+   ndarray 0.16 APIs while keeping the embedded model and stream format.
 
 The source provenance and original file checksums are recorded in
 `provenance.json`. The model hash is also asserted by a test. Test execution is

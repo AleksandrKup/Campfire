@@ -175,18 +175,30 @@ fn webview_bounds(bounds: PlayerBounds) -> wry::Rect {
 }
 
 impl PlayingVideo for Player {
+    #[cfg(windows)]
+    fn background_probe(&self) -> Option<campfire_application::chat::web::PlayerProbe> {
+        // Copy only the parent window ID and error flag, never the WebView.
+        let host = self.host;
+        let failed = self.failed.clone();
+        Some(Arc::new(move || playback_status(&host, &failed)))
+    }
+
     fn place(&self, bounds: PlayerBounds) -> Result<(), WebError> {
         self.webview
             .set_bounds(webview_bounds(bounds))
             .map_err(|_| WebError::Player)
     }
     fn poll(&mut self) -> Result<bool, WebError> {
-        let open = self.host.poll().map_err(|_| WebError::Player)?;
-        if self.failed.load(Ordering::Relaxed) {
-            return Err(WebError::Player);
-        }
-        Ok(open)
+        playback_status(&self.host, &self.failed)
     }
+}
+
+fn playback_status(host: &native::Host, failed: &AtomicBool) -> Result<bool, WebError> {
+    let open = host.poll().map_err(|_| WebError::Player)?;
+    if failed.load(Ordering::Relaxed) {
+        return Err(WebError::Player);
+    }
+    Ok(open)
 }
 
 async fn serve_player(video: VideoId, language: Language) -> Result<(String, JoinHandle<()>)> {

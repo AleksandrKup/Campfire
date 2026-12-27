@@ -49,7 +49,7 @@ impl Controller {
     ) {
         self.prepare_retention_room_transition();
         self.cancel_share_preview();
-        self.room.take();
+        self.retire_room();
         let private_call =
             members.is_some() || invite.as_ref().is_some_and(Invite::is_private_call);
         let room_id = invite.as_ref().map(Invite::room_id);
@@ -60,13 +60,18 @@ impl Controller {
             self.endpoint_mode,
             members,
             RoomStorage {
+                previous_writes: room_id
+                    .as_deref()
+                    .and_then(|id| self.retired_writes.wait_for(id)),
                 resume,
                 history: Some(self.history.clone()),
                 attachments: self.attachment_files.clone(),
                 identity_store: self.identity_store.clone(),
             },
         );
+        *self.history_activity.backlog.lock().unwrap() = Some(connection.chat_backlog());
         self.room = Some(Session {
+            opening_room_id: room_id,
             resume_voice: None,
             connection,
             name,
@@ -88,6 +93,7 @@ impl Controller {
             publish_invitation: false,
             transfers: files::Transfers::default(),
             shared_pins: Vec::new(),
+            pending_send: None,
             message_changes: chat_actions::Changes::default(),
             reactions: crate::chat::reactions::ReactionState::default(),
             voice: WorkspaceVoice::with_idle_state(

@@ -203,6 +203,9 @@ pub struct Presence {
     pub muted: bool,
     pub deafened: bool,
     pub sharing: bool,
+    /// Unchanged when replacing the source, fresh after an explicit stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broadcast_id: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hevc_decode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,6 +291,8 @@ pub(super) enum RoomMessage {
     },
     InvitationUpdated(Invite),
     SecureHello {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chat_stream: bool,
         #[serde(default)]
         admission_delegations: Vec<super::AdmissionDelegation>,
         #[serde(default)]
@@ -302,6 +307,7 @@ pub(super) enum RoomMessage {
     ChangeMessage(crate::chat::revisions::MessageChange),
     Reaction(crate::chat::reactions::ReactionChange),
     Watch(bool),
+    WatchBroadcast(u64),
     Presence(Presence),
     RequestAvatar(AvatarDigest),
     Avatar(ProfileAvatar),
@@ -420,6 +426,7 @@ pub(crate) mod mutation_tests {
         let payloads = [
             RoomMessage::Ring,
             RoomMessage::Watch(true),
+            RoomMessage::WatchBroadcast(7),
             RoomMessage::Presence(Presence::default()),
             RoomMessage::InvitationUpdated(invitation()),
             RoomMessage::ChangeMessage(edit),

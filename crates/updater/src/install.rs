@@ -164,7 +164,7 @@ pub(super) fn launch_installer(
     data: &Path,
     manifest: &Path,
     release: &UpdateRelease,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<campfire_application::updates::InstallerWaiting> {
     ensure!(!cfg!(test), "Установка недоступна в тестовом окне");
     let running = std::env::current_exe()?;
     let installed_name = running
@@ -173,7 +173,7 @@ pub(super) fn launch_installer(
     let manifest = manifest.canonicalize()?;
     let installer = data.join(UPDATE_DIRECTORY).join(INSTALLER_NAME);
     fs::copy(&running, &installer).context("Не удалось подготовить программу обновления")?;
-    Command::new(installer)
+    let mut child = Command::new(installer)
         .arg("--apply-portable-update")
         .arg(installed_name)
         .arg(manifest)
@@ -182,7 +182,12 @@ pub(super) fn launch_installer(
         .current_dir(running.parent().context("Не найдена папка Campfire")?)
         .spawn()
         .context("Не удалось запустить программу обновления")?;
-    Ok(())
+    // The helper may be kept alive by an error dialog after wait_for_exit expired.
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(EXIT_TIMEOUT_MS.into());
+    Ok(Box::new(move || {
+        Ok(child.try_wait()?.is_none() && std::time::Instant::now() < deadline)
+    }))
 }
 
 /// Removes a leftover staged installer when the regular app starts.

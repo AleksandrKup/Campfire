@@ -5,22 +5,26 @@ use crate::{
 };
 use campfire_application::{
     chat::media::ChatMedia, chat::room_actions::MessageTarget,
-    chat::room_reactions::ReactionSummary, room::RoomError, room::RoomMessage, room::TextChannel,
+    chat::room_reactions::ReactionSummary, history::HistoryWriteState, room::RoomError,
+    room::RoomMessage, room::TextChannel, session::QueueUnavailable,
 };
 use campfire_networking::room::Command;
 use std::sync::Arc;
 
 impl Controller {
     pub(super) fn send(
-        &self,
+        &mut self,
         channel: TextChannel,
         mut text: String,
         media: Option<Arc<ChatMedia>>,
         reply_to: Option<MessageTarget>,
     ) -> Result<(), RoomError> {
-        let Some(session) = self.room.as_ref().filter(|session| session.room.is_some()) else {
+        let Some(session) = self.room.as_mut().filter(|session| session.room.is_some()) else {
             return Err(RoomError::NotConnected);
         };
+        if session.pending_send.is_some() || self.history.write_state() == HistoryWriteState::Full {
+            return Err(RoomError::Queue(QueueUnavailable::Full));
+        }
         text.truncate(text.trim_end().len());
         if text.is_empty() && media.is_none() {
             return Err(RoomError::EmptyMessage);
@@ -45,16 +49,20 @@ impl Controller {
                 }
             })
             .transpose()?;
+        let id = campfire_infrastructure::random_id();
         session
             .connection
             .commands()
             .try_send(Command::Text {
+                id: id.clone(),
                 channel,
                 text,
                 media: media.map(Arc::unwrap_or_clone),
                 reply_to,
             })
-            .map_err(RoomError::Queue)
+            .map_err(RoomError::Queue)?;
+        session.pending_send = Some(id);
+        Ok(())
     }
 }
 

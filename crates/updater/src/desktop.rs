@@ -1,5 +1,5 @@
 //! Profile-scoped adapter for the signed desktop update channel.
-use campfire_application::updates::{Backend, Channel, Failure, Offer};
+use campfire_application::updates::{Backend, Channel, Failure, InstallerWaiting, Offer};
 use std::path::{Path, PathBuf};
 
 pub struct PortableUpdater {
@@ -53,7 +53,7 @@ impl Backend for PortableUpdater {
     fn download(&self, _: &Offer) -> Result<PathBuf, Failure> {
         Err("no official update channel for this platform".into())
     }
-    fn launch(&self, manifest: &Path) -> Result<(), Failure> {
+    fn launch(&self, manifest: &Path) -> Result<InstallerWaiting, Failure> {
         let release = crate::install::checked_release(&self.root, manifest)?;
         Ok(crate::install::launch_installer(
             &self.root, manifest, &release,

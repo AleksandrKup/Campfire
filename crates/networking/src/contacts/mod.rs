@@ -726,7 +726,7 @@ async fn run_contact_service(
                         && online.get(&id) == Some(&true)
                     {
                         online.insert(id.clone(), false);
-                        presences.remove(&id);
+                        let presence = presences.entry(id.clone()).or_default().expire(Instant::now());
                         if let Ok(peer) = friend.room_peer.parse() {
                             endpoint.forget_paths(Some(peer));
                         }
@@ -734,7 +734,7 @@ async fn run_contact_service(
                             id: id.clone(),
                             online: false,
                             advertised: None,
-                            presence: ProfilePresence::default(),
+                            presence,
                         }).await;
                     }
                     let endpoint = endpoint.clone();

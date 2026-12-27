@@ -122,6 +122,17 @@ fn a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay() {
 }
 
 #[test]
+#[ignore = "Starts the desktop video player on an isolated loopback room"]
+fn restoring_a_hidden_preview_decodes_the_first_requested_keyframe() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    crate::storage::install_fixture_host();
+    test_support::restoring_a_hidden_preview_decodes_the_first_requested_keyframe(
+        desktop_platform(),
+        campfire_media::test_support::synthetic_red_keyframe()?,
+    )
+}
+
+#[test]
 fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
     test_support::explicit_preview_and_live_decoder_share_the_same_packet_bytes();
 }
@@ -184,6 +195,28 @@ fn friend_avatar_restores_legacy_png_and_survives_restart_and_replacement() {
 #[test]
 fn friend_avatar_removal_and_new_delivery_win_over_pending_restore() {
     test_support::friend_avatar_removal_and_new_delivery_win_over_pending_restore();
+}
+
+#[test]
+fn switching_rooms_finishes_the_previous_rooms_deletion() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::switching_rooms_finishes_the_previous_rooms_deletion(
+        &crate::storage::test_fixture_root(),
+        desktop_platform(),
+    )
+}
+
+#[test]
+fn closing_a_room_finishes_accepted_message_changes() -> anyhow::Result<()> {
+    test_support::closing_a_room_finishes_accepted_message_changes()
+}
+
+#[test]
+fn installs_wait_for_unsaved_history() -> anyhow::Result<()> {
+    test_support::installs_wait_for_unsaved_history(
+        &crate::storage::test_fixture_root(),
+        desktop_platform(),
+    )
 }
 
 #[test]

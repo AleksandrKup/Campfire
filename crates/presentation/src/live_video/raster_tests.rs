@@ -3,14 +3,16 @@ use campfire_application::live_video::RasterFrame;
 use iced::{Color, Font, advanced::renderer::Headless};
 use std::{sync::Mutex, time::Instant};
 
+#[derive(Default)]
 struct Source {
     frame: Mutex<Option<RasterFrame>>,
     drawn: Mutex<Vec<u64>>,
+    delay: Option<Duration>,
 }
 
 impl VideoSource for Source {
     fn prepare(&self, _: &str, _: Instant) -> Option<Duration> {
-        Some(Duration::from_micros(16_667))
+        self.delay
     }
     fn record_draw(&self, _: &str, frame: u64) {
         self.drawn.lock().unwrap().push(frame);
@@ -37,10 +39,7 @@ fn exercise_renderer_with_paint_hook(
     frames: u64,
     mut after_paint: impl FnMut(u64, bool),
 ) {
-    let source = Arc::new(Source {
-        frame: Mutex::new(None),
-        drawn: Mutex::new(Vec::new()),
-    });
+    let source = Arc::new(Source::default());
     let video = LiveVideo::new(source.clone());
     let mut tile: Element<'_, ()> = video.tile("peer");
     let mut tree = Tree::new(tile.as_widget());
@@ -137,11 +136,31 @@ fn exercise_renderer_with_paint_hook(
 #[path = "raster_multiwindow_tests.rs"]
 mod multiwindow;
 
+fn stage_upload(state: &TileState) {
+    state.raster.borrow_mut().select(Some("peer"));
+    *state.staged_upload.borrow_mut() = Some(StagedUpload {
+        handle: image::Handle::from_rgba(1, 1, vec![1, 2, 3, 255]),
+        completion: state.raster.borrow_mut().begin(1).unwrap(),
+    });
+}
+
+#[test]
+fn hiding_a_window_discards_nested_staged_uploads_without_a_redraw() {
+    let video = LiveVideo::new(Arc::new(Source::default()));
+    let root: Element<'_, ()> = iced::widget::column![video.tile("peer")].into();
+    let tree = Tree::new(root.as_widget());
+    let state = tree.children[0].state.downcast_ref::<TileState>();
+    stage_upload(state);
+    release_window_tiles(&tree);
+    assert!(state.staged_upload.borrow().is_none());
+    assert!(!state.raster.borrow().is_pending());
+}
+
 #[test]
 fn redraws_follow_the_visible_video_owner_and_stop_for_a_clipped_tile() {
     let video = LiveVideo::new(Arc::new(Source {
-        frame: Mutex::new(None),
-        drawn: Mutex::new(Vec::new()),
+        delay: Some(Duration::from_micros(16_667)),
+        ..Source::default()
     }));
     let mut tile: Element<'_, ()> = video.tile("peer");
     let mut tree = Tree::new(tile.as_widget());
@@ -169,10 +188,15 @@ fn redraws_follow_the_visible_video_owner_and_stop_for_a_clipped_tile() {
     };
     let due = window::RedrawRequest::At(now + Duration::from_micros(16_667));
     assert_eq!(redraw(&mut tree, visible), due);
+    // A scrollable can update a clipped child without ever drawing it again.
+    stage_upload(tree.state.downcast_ref::<TileState>());
     assert_eq!(
         redraw(&mut tree, Rectangle { x: 640., ..visible }),
         window::RedrawRequest::Wait
     );
+    let state = tree.state.downcast_ref::<TileState>();
+    assert!(state.staged_upload.borrow().is_none());
+    assert!(!state.raster.borrow().is_pending());
     #[cfg(windows)]
     {
         struct Playing(&'static str);
@@ -219,10 +243,7 @@ fn fully_clipped_tile_releases_its_native_visual() {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
-    let video = LiveVideo::new(Arc::new(Source {
-        frame: Mutex::new(None),
-        drawn: Mutex::new(Vec::new()),
-    }));
+    let video = LiveVideo::new(Arc::new(Source::default()));
     let mut tile: Element<'_, ()> = video.tile("peer");
     let mut tree = Tree::new(tile.as_widget());
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -267,10 +288,7 @@ fn hover_shows_only_the_current_streams_controls_and_keeps_drawing_video() {
         widget::{container, space, stack},
     };
     let mut renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(Font::DEFAULT, 16.into()));
-    let source = Arc::new(Source {
-        frame: Mutex::new(None),
-        drawn: Mutex::new(Vec::new()),
-    });
+    let source = Arc::new(Source::default());
     let video = LiveVideo::new(source.clone());
     let controls: Element<'_, ()> = container(space().width(16).height(12))
         .style(|_| container::Style::default().background(Color::WHITE))
@@ -330,6 +348,78 @@ fn software_tile_draws_ready_pixels_and_releases_a_stopped_stream() {
         360,
         12,
     );
+}
+
+#[test]
+#[ignore = "Explicit headless GPU test with a single paused RGBA frame"]
+fn gpu_still_frame_finishes_without_external_events_and_sleeps_after_restore() {
+    let mut renderer = pollster::block_on(<Renderer as Headless>::new(
+        Font::DEFAULT,
+        16.into(),
+        Some("wgpu"),
+    ))
+    .expect("A GPU renderer is required for this opt-in test");
+    assert!(matches!(renderer, Renderer::Primary(_)));
+    let source = Arc::new(Source::default());
+    *source.frame.lock().unwrap() = Some(RasterFrame {
+        id: 1,
+        width: 640,
+        height: 360,
+        pixels: [225, 15, 20, 255].repeat(640 * 360).into(),
+    });
+    let video = LiveVideo::new(source);
+    let mut tile: Element<'_, ()> = video.tile("peer");
+    let mut tree = Tree::new(tile.as_widget());
+    let size = Size::new(64., 36.);
+    let viewport = Rectangle::with_size(size);
+    let node =
+        tile.as_widget_mut()
+            .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, size));
+    for _ in 0..2 {
+        let mut now = Instant::now();
+        for pass in 0..4 {
+            let mut messages = vec![];
+            let mut shell = Shell::new(&mut messages);
+            tile.as_widget_mut().update(
+                &mut tree,
+                &Event::Window(window::Event::RedrawRequested(now)),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut shell,
+                &viewport,
+            );
+            iced::advanced::Renderer::reset(&mut renderer, viewport);
+            tile.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &Theme::Dark,
+                &renderer::Style {
+                    text_color: Color::WHITE,
+                },
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let pixels = renderer.screenshot(Size::new(64, 36), 1.0, Color::BLACK);
+            match shell.redraw_request() {
+                window::RedrawRequest::At(next) if pass < 3 => now = next,
+                window::RedrawRequest::Wait => {
+                    assert!(
+                        pixels[(18 * 64 + 32) * 4] > 200,
+                        "still frame was not painted"
+                    );
+                    break;
+                }
+                other => panic!("idle tile kept requesting redraws: {other:?}"),
+            }
+        }
+        let state = tree.state.downcast_ref::<TileState>();
+        assert!(state.raster.borrow().current().is_some());
+        release_window_tiles(&tree);
+        assert!(state.raster.borrow().current().is_none());
+    }
 }
 
 #[test]

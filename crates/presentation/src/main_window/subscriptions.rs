@@ -1,6 +1,6 @@
 use super::{
-    MainWindow, Message, PENDING_WORK_INTERVAL, chat_actions, chat_mentions, chat_web, contacts,
-    game_overlay, local_shortcuts, room_entry, room_files, room_management, settings, talk_input,
+    MainWindow, Message, PENDING_WORK_INTERVAL, chat_actions, chat_mentions, chat_web,
+    game_overlay, local_shortcuts, room_files, settings, talk_input,
 };
 use campfire_application::{room::RoomWorkspace, session::EventSignal};
 use iced::{Subscription, futures::stream, time, window};
@@ -18,7 +18,7 @@ impl Hash for Events {
 pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Subscription<Message> {
-    let pending_work = state.settings.needs_poll()
+    let pending_work = state.settings.needs_poll(&state.tray_visibility)
         || state.participant_voice.needs_poll()
         || state.overlay.needs_poll()
         || state.history_search.is_busy()
@@ -39,7 +39,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             })
         }),
         game_overlay::focused_events(state),
-        game_overlay::window_events(state.overlay.id),
+        game_overlay::window_events(&state.overlay),
         if let Some(signal) = state.live_video.repaint_signal() {
             Subscription::run_with(Events(signal), |events| {
                 stream::unfold(events.clone(), |events| async {
@@ -73,6 +73,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             }
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                repeat: false,
                 ..
             }) if status == iced::event::Status::Ignored => Some(Message::CallEscape(id)),
             event => local_shortcuts::listen(event, id),
@@ -109,50 +110,10 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
         } else {
             Subscription::none()
         },
-        if state.call_panel.snapshot.incoming.is_some()
-            || state.call_panel.selection.is_some()
-            || state.call_panel.tile_menu.is_some()
-            || state.call_panel.missed_open
-            || state.screen_share.dialog_open()
-        {
-            Subscription::none()
-        } else if state.settings.is_open() {
-            dismiss_shortcut().map(|_| Message::Settings(settings::Message::Close))
-        } else if state.profile_card.is_some() {
-            dismiss_shortcut().map(|_| Message::CloseProfileCard)
-        } else if state.contacts.is_open() {
-            dismiss_shortcut().map(|_| Message::Contacts(contacts::Message::Close))
-        } else if state.room_entry.is_open() {
-            dismiss_shortcut().map(|_| Message::RoomEntry(room_entry::Message::Cancel))
-        } else if state.chat_actions.dialog_open() {
-            dismiss_shortcut().map(|_| Message::ChatActions(chat_actions::Message::Cancel))
-        } else if state.files.dialog_open() {
-            dismiss_shortcut().map(|_| Message::Files(room_files::Message::Close))
-        } else if state.menu.is_some() {
-            dismiss_shortcut().map(|_| Message::DismissMenu)
-        } else if state.chat_mentions.is_open() {
+        if state.chat_mentions.is_open() && state.can_edit_composer() && state.menu.is_none() {
             chat_mentions::shortcuts().map(Message::ChatMentions)
-        } else if state.room_management.open {
-            dismiss_shortcut().map(|_| Message::RoomManagement(room_management::Action::Close))
-        } else if state.quality_open {
-            dismiss_shortcut().map(|_| Message::CloseQuality)
-        } else if state.history_search.is_open() && !state.chat_media.is_open() && !fullscreen {
-            dismiss_shortcut().map(Message::DismissHistory)
         } else {
             Subscription::none()
         },
     ])
-}
-
-fn dismiss_shortcut() -> Subscription<window::Id> {
-    use iced::keyboard::{Event, Key, key::Named};
-
-    iced::event::listen_with(|event, status, id| match event {
-        iced::Event::Keyboard(Event::KeyPressed {
-            key: Key::Named(Named::Escape),
-            repeat: false,
-            ..
-        }) if status == iced::event::Status::Ignored => Some(id),
-        _ => None,
-    })
 }

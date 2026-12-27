@@ -3,9 +3,8 @@ use super::{
     screen::{PendingSharing, ShareQuality, Sharing, Source},
     video::VideoEncoder,
 };
-use bytes::Bytes;
 use campfire_application::screen_share::{CapturePreparation, CaptureStatus};
-use campfire_networking::video_wire::VideoSendPressure;
+use campfire_networking::video_wire::{CapturedVideo, VideoSendPressure};
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
 
@@ -17,7 +16,7 @@ impl EncoderPool {
         &self,
         source: Source,
         quality: ShareQuality,
-        video_sender: Sender<Bytes>,
+        video_sender: Sender<CapturedVideo>,
         pressure: Arc<VideoSendPressure>,
     ) -> PendingSharing {
         Sharing::prepare(source, video_sender, quality, pressure, &self.0)

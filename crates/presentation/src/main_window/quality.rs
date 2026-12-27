@@ -3,13 +3,55 @@ use crate::localization::tr;
 use campfire_application::{
     media_statistics::{MediaRoute, SendPressureSample, ViewerConnection},
     room::RoomWorkspace,
+    voice::quality::Snapshot,
 };
 use iced::{
     Alignment, Color, Element, Length,
     widget::{column, container, row, rule, scrollable, text},
 };
 
-pub(super) fn connection_text(network: ViewerConnection) -> String {
+/// Metrics change about once a second. Avoid a linear lookup plus several
+/// localized allocations for every participant on every video redraw.
+#[derive(Default)]
+pub(super) struct State {
+    snapshot: Snapshot,
+    labels: std::collections::HashMap<String, ConnectionLabel>,
+}
+
+pub(super) struct ConnectionLabel {
+    pub(super) route: String,
+    pub(super) loss: String,
+    pub(super) color: Color,
+}
+
+impl State {
+    pub(super) fn replace(&mut self, snapshot: Snapshot) {
+        let changed = self.snapshot.connections != snapshot.connections;
+        self.snapshot = snapshot;
+        if changed {
+            self.refresh_labels();
+        }
+    }
+
+    pub(super) fn refresh_labels(&mut self) {
+        self.labels.clear();
+        self.labels
+            .extend(self.snapshot.connections.iter().map(|connection| {
+                let (loss, color) = loss_text(connection.network);
+                let route = connection_text(connection.network);
+                (
+                    connection.peer.clone(),
+                    ConnectionLabel { route, loss, color },
+                )
+            }));
+    }
+
+    pub(super) fn label(&self, peer: &str) -> Option<&ConnectionLabel> {
+        self.labels.get(peer)
+    }
+}
+
+fn connection_text(network: ViewerConnection) -> String {
     let route = match network.route {
         Some(MediaRoute::Direct) => tr!(iced_share_route_direct),
         _ => tr!(iced_share_route_unknown),
@@ -20,7 +62,7 @@ pub(super) fn connection_text(network: ViewerConnection) -> String {
     format!("{route} · {delay}")
 }
 
-pub(super) fn loss_text(network: ViewerConnection) -> (String, Color) {
+fn loss_text(network: ViewerConnection) -> (String, Color) {
     let (Some(delay), Some(loss)) = (network.rtt_ms, network.outbound_loss_basis_points) else {
         return (tr!(room_quality_waiting).into(), appearance::MUTED);
     };
@@ -41,32 +83,29 @@ pub(super) fn loss_text(network: ViewerConnection) -> (String, Color) {
 pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
 ) -> Element<'_, Message> {
-    let name = |peer: &str| {
-        state
-            .members
-            .iter()
-            .find(|member| member.id == peer)
-            .map(|member| member.name.as_str())
-    };
+    let snapshot = &state.quality.snapshot;
+    let name = |peer: &str| state.members.find(peer).map(|member| member.name.as_str());
     let mut body = column![text(tr!(room_quality_network)).size(16)].spacing(8);
-    for connection in &state.quality.connections {
-        let Some(peer) = name(&connection.peer) else {
+    for connection in &snapshot.connections {
+        let (Some(peer), Some(label)) = (
+            name(&connection.peer),
+            state.quality.label(&connection.peer),
+        ) else {
             continue;
         };
-        let (loss, color) = loss_text(connection.network);
         body = body.push(
             column![
                 text(peer)
                     .size(15)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                text(connection_text(connection.network)).size(13),
-                text(loss).size(13).color(color),
+                text(&label.route).size(13),
+                text(&label.loss).size(13).color(label.color),
             ]
             .width(Length::Fill)
             .spacing(3),
         );
     }
-    if state.quality.connections.is_empty() {
+    if snapshot.connections.is_empty() {
         body = body.push(
             text(tr!(room_quality_no_peers))
                 .size(13)
@@ -76,14 +115,14 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     body = body
         .push(rule::horizontal(1))
         .push(text(tr!(room_quality_voice)).size(16));
-    if state.quality.listeners.is_empty() {
+    if snapshot.listeners.is_empty() {
         body = body.push(
             text(tr!(room_quality_waiting))
                 .size(13)
                 .color(appearance::MUTED),
         );
     }
-    for listener in &state.quality.listeners {
+    for listener in &snapshot.listeners {
         let Some(peer) = name(&listener.peer) else {
             continue;
         };
@@ -125,7 +164,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
         }
     }
     let outgoing = state.screen_share.outgoing_statistics();
-    if outgoing.is_some() || !state.quality.streams.is_empty() {
+    if outgoing.is_some() || !snapshot.streams.is_empty() {
         body = body
             .push(rule::horizontal(1))
             .push(text(tr!(room_quality_streams)).size(16));
@@ -133,8 +172,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             body = body
                 .push(text(tr!(room_quality_own_stream)).size(14))
                 .push(Element::from(outgoing).map(Message::ScreenShare));
-            if let Some(sample) = state
-                .quality
+            if let Some(sample) = snapshot
                 .streams
                 .iter()
                 .find(|stream| stream.local)
@@ -143,7 +181,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
                 body = body.push(send_pressure(sample));
             }
         }
-        for stream in state.quality.streams.iter().filter(|stream| !stream.local) {
+        for stream in snapshot.streams.iter().filter(|stream| !stream.local) {
             let Some(peer) = name(&stream.peer) else {
                 continue;
             };

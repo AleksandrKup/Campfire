@@ -19,8 +19,9 @@ use tokio::{io::ReadBuf, net::UdpSocket};
 
 mod queue;
 
+pub use campfire_domain::voice_channels::{VoiceChannel, VoicePacketRoute, VoiceRoute};
 pub use queue::ShapedUplink;
-pub use queue::{LinkMetrics, LinkProfile};
+pub use queue::{LinkMetrics, LinkProfile, queue_drop_reasons_are_distinct};
 
 const TRANSPORT_ID: u64 = 0x43414d50;
 
@@ -41,10 +42,27 @@ pub struct LoopbackNode {
     pub endpoint: Endpoint,
     pub address: EndpointAddr,
     pub uplink: Option<Arc<ShapedUplink>>,
+    pub receive_buffer_bytes: usize,
+    pub send_buffer_bytes: usize,
 }
 
-pub async fn bind_loopback(protocol: &[u8], profile: Option<LinkProfile>) -> Result<LoopbackNode> {
+pub async fn bind_loopback(
+    protocol: &[u8],
+    profile: Option<LinkProfile>,
+    system_socket_defaults: bool,
+) -> Result<LoopbackNode> {
     let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
+    // The production iroh 1.4.2 transport asks netwatch 0.20.2 for 7 MiB
+    // per socket buffer. An unconfigured loopback socket can drop bursts
+    // outside the simulated queue. The kernel may cap the requested size.
+    let options = socket2::SockRef::from(socket.as_ref());
+    if !system_socket_defaults {
+        const BUFFER_BYTES: usize = 7 << 20;
+        options.set_recv_buffer_size(BUFFER_BYTES)?;
+        options.set_send_buffer_size(BUFFER_BYTES)?;
+    }
+    let receive_buffer_bytes = options.recv_buffer_size()?;
+    let send_buffer_bytes = options.send_buffer_size()?;
     let address = local_address(socket.local_addr()?.port());
     let uplink = profile.map(|profile| Arc::new(ShapedUplink::new(socket.clone(), profile)));
     let transport = LoopbackUdp {
@@ -66,6 +84,8 @@ pub async fn bind_loopback(protocol: &[u8], profile: Option<LinkProfile>) -> Res
         endpoint,
         address,
         uplink,
+        receive_buffer_bytes,
+        send_buffer_bytes,
     })
 }
 

@@ -1,3 +1,6 @@
+mod visibility;
+pub(super) use visibility::message_rows;
+
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
     chat_actions, contacts, game_overlay, history_search, navigation, panel_focus, profile_card,
@@ -103,13 +106,38 @@ pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Element<'_, Message> {
+    // Iced rebuilds every open window on application messages, including
+    // windows hidden by the tray or kept around for an overlay shortcut.
+    let hidden = if state.window == Some(id) {
+        state.tray_visibility.is_hidden()
+    } else if state.overlay.id == Some(id) {
+        !state.overlay.is_visible()
+    } else {
+        return visible_window(state, id);
+    };
+    visibility::view(hidden, || visible_window(state, id))
+}
+
+fn visible_window<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Element<'_, Message> {
+    let confirm_exit = state.window == Some(id)
+        && state.close_request == Some(super::window_lifecycle::ExitRequest::AwaitingHistory);
     if state.window == Some(id)
+        && !confirm_exit
         && let Some(panel) = state.settings.standby()
     {
         return panel.map(Message::Settings);
     }
-    let content = window_content(state, id);
-    let panel = if state.hovering_files == Some(id) {
+    let content = super::context_menu::window_input(
+        window_content(state, id),
+        confirm_exit,
+        menu_at_window_pointer,
+    );
+    let panel = if confirm_exit {
+        Some(unsaved_history())
+    } else if state.hovering_files == Some(id) {
         let hint = if state.accepts_dropped_files(id) {
             crate::localization::tr!(drop_files_to_select_them_for_sending)
         } else {
@@ -124,10 +152,33 @@ pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
     } else {
         None
     };
-    let content = state
+    state
         .live_video
-        .overlay(content, panel, VideoOverlayPlacement::CenterModal);
-    super::context_menu::with_window_pointer(content, menu_at_window_pointer)
+        .overlay(content, panel, VideoOverlayPlacement::CenterModal)
+}
+
+fn unsaved_history() -> Element<'static, Message> {
+    use crate::localization::tr;
+    container(
+        column![
+            text(tr!(iced_history_pending_exit_title)).size(18),
+            text(tr!(iced_history_pending_exit_hint)).size(14),
+            row![
+                button(text(tr!(iced_history_stay)))
+                    .style(appearance::quiet)
+                    .on_press(Message::CancelExit),
+                button(text(tr!(iced_history_discard_exit)))
+                    .style(appearance::danger_button)
+                    .on_press(Message::ExitWithoutSaving),
+            ]
+            .spacing(10),
+        ]
+        .spacing(14),
+    )
+    .max_width(436)
+    .padding(20)
+    .style(appearance::dialog)
+    .into()
 }
 
 fn menu_at_window_pointer(mut message: Message, position: iced::Point) -> Message {

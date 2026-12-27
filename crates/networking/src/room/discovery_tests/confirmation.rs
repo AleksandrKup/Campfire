@@ -22,6 +22,7 @@ fn participant(endpoint: &Endpoint) -> Member {
 
 fn hello(endpoint: &Endpoint, invite: &Invite, grant: Option<Permit>) -> RoomMessage {
     RoomMessage::SecureHello {
+        chat_stream: false,
         admission_delegations: vec![],
         access_decisions: vec![],
         invitation: Box::new(invite.clone()),

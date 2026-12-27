@@ -216,16 +216,43 @@ struct TileState {
     layer: std::cell::RefCell<Option<Box<dyn NativeLayer>>>,
 }
 
+impl TileState {
+    fn discard_raster(&self) {
+        self.staged_upload.borrow_mut().take();
+        self.raster.borrow_mut().select(None);
+    }
+
+    fn hide(&self) {
+        self.discard_raster();
+        // DirectComposition is not clipped by Iced's viewport.
+        #[cfg(windows)]
+        self.layer.borrow_mut().take();
+    }
+}
+
+/// Hiding a window may stop all draw callbacks. Release the video surfaces
+/// immediately, without throwing away scroll positions or editor state.
+pub(crate) fn release_window_tiles(tree: &Tree) {
+    if tree.tag == tree::Tag::of::<TileState>() {
+        tree.state.downcast_ref::<TileState>().hide();
+    } else {
+        for child in &tree.children {
+            release_window_tiles(child);
+        }
+    }
+}
+
 struct StagedUpload {
     handle: image::Handle,
-    completion: std::sync::mpsc::SyncSender<Result<image::Allocation, ()>>,
+    completion: raster::Completion<image::Allocation>,
 }
 
 impl StagedUpload {
     fn lease(self, renderer: &mut Renderer) {
         iced::advanced::Renderer::allocate_image(renderer, &self.handle, move |result| {
-            // A closed tile drops the receiver, so late results release their lease.
-            let _ = self.completion.try_send(result.map_err(|_| ()));
+            if let Ok(allocation) = result {
+                self.completion.complete(allocation);
+            }
         });
     }
 }
@@ -253,7 +280,7 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
         event: &Event,
         layout: Layout<'_>,
         _: mouse::Cursor,
-        _: &Renderer,
+        renderer: &Renderer,
         _: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
@@ -261,26 +288,47 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
             return;
         };
-        if layout.bounds().intersection(viewport).is_none() {
-            return;
-        }
         let state = tree.state.downcast_ref::<TileState>();
-        // A final asynchronous raster upload may outlive the stream's last frame.
-        if state.raster.borrow().is_pending() {
-            shell.request_redraw_at(*now + Duration::from_micros(16_667));
+        if layout.bounds().intersection(viewport).is_none() {
+            state.hide();
+            return;
         }
         #[cfg(windows)]
-        if matches!(self.layer, Layer::RasterUnderChrome)
-            || state
-                .layer
-                .borrow()
-                .as_ref()
-                .is_some_and(|layer| layer.drives_playback(self.peer))
-        {
-            return;
-        }
-        if let Some(delay) = self.video.source.prepare(self.peer, *now) {
+        let (prepare, paint_raster) = match self.layer {
+            Layer::RasterUnderChrome => (false, true),
+            Layer::NativeAboveChrome(_) | Layer::Regular => {
+                if state
+                    .layer
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|layer| layer.drives_playback(self.peer))
+                {
+                    return;
+                }
+                (true, matches!(self.layer, Layer::Regular))
+            }
+        };
+        #[cfg(not(windows))]
+        let (prepare, paint_raster) = (true, true);
+        if prepare && let Some(delay) = self.video.source.prepare(self.peer, *now) {
             shell.request_redraw_at(*now + delay);
+        }
+        // On a newly mounted tile a paused stream has no next deadline.
+        // The first draw only primes wgpu. Small synchronous uploads don't
+        // wake Iced, so arrange a second draw to acquire the image.
+        let follow_up = *now + Duration::from_micros(16_667);
+        if paint_raster && shell.redraw_request() > window::RedrawRequest::At(follow_up) {
+            let raster = state.raster.borrow();
+            if raster.is_pending()
+                || (matches!(renderer, Renderer::Primary(_))
+                    && self
+                        .video
+                        .source
+                        .raster(self.peer)
+                        .is_some_and(|frame| raster.needs_upload(self.peer, frame.id)))
+            {
+                shell.request_redraw_at(follow_up);
+            }
         }
     }
 
@@ -297,17 +345,8 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
         let state = tree.state.downcast_ref::<TileState>();
         let bounds = layout.bounds();
         if bounds.intersection(viewport).is_none() {
-            // DirectComposition is not clipped by Iced's viewport. Detach the
-            // native visual when a retained widget moves entirely off-screen.
-            #[cfg(windows)]
-            state.layer.borrow_mut().take();
+            state.hide();
             return;
-        }
-        // The previous paint primed wgpu's RGBA upload path. Joining its pending
-        // work avoids allocate_image's fresh-image loader, which invalidates the
-        // layout of every window each time an animated image finishes loading.
-        if let Some(upload) = state.staged_upload.borrow_mut().take() {
-            upload.lease(renderer);
         }
         #[cfg(windows)]
         {
@@ -350,7 +389,7 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
                 Layer::Regular => paint_native(&[]),
                 Layer::NativeAboveChrome(chrome) => {
                     chrome.with_bounds(paint_native);
-                    state.raster.borrow_mut().select(None);
+                    state.discard_raster();
                     return;
                 }
                 Layer::RasterUnderChrome => {
@@ -360,11 +399,21 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
             }
         }
         let Some(frame) = self.video.source.raster(self.peer) else {
-            state.raster.borrow_mut().select(None);
+            state.discard_raster();
             return;
         };
         let mut raster = state.raster.borrow_mut();
-        raster.select(Some(self.peer));
+        let changed = raster.select(Some(self.peer));
+        // The previous paint primed wgpu's RGBA upload path. Join only work for
+        // the current stream to avoid uploading an old tile after reordering.
+        if let Some(upload) = state.staged_upload.borrow_mut().take() {
+            if changed {
+                drop(upload);
+            } else {
+                upload.lease(renderer);
+            }
+            raster.poll();
+        }
         if let Some(completion) = raster.begin(frame.id) {
             let handle = image::Handle::from_rgba(frame.width, frame.height, frame.pixels);
             let upload = StagedUpload { handle, completion };

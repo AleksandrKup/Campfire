@@ -32,6 +32,29 @@ pub(crate) use transfer::serve;
 use transfer::{receive_download, receive_download_with_open};
 
 pub type Registry = Arc<RwLock<HashMap<String, (Attachment, PathBuf)>>>;
+
+/// Shared from the moment a local request is queued. A room can disappear
+/// before its first download event reaches the session.
+pub struct DownloadRequest {
+    pub(crate) attachment: Attachment,
+    pub(crate) progress: Arc<progress::TransferProgress>,
+}
+
+impl From<Attachment> for DownloadRequest {
+    fn from(attachment: Attachment) -> Self {
+        Self {
+            progress: Arc::new(progress::TransferProgress::new(attachment.size)),
+            attachment,
+        }
+    }
+}
+
+impl DownloadRequest {
+    pub fn progress(&self) -> Arc<progress::TransferProgress> {
+        Arc::clone(&self.progress)
+    }
+}
+
 #[cfg(feature = "test-support")]
 pub(crate) static FIXTURE_SEND_DELAY_MILLISECONDS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);

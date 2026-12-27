@@ -58,9 +58,31 @@ impl<Kind: PartialEq> Layer<Kind> {
             _ => {}
         }
         let (opacity, regions) = target.decoration_regions(bounds);
-        let same = matches!(self, Self::Composed { scene, kind: previous, regions: old, .. }
-            if Rc::ptr_eq(scene, &target.scene) && kind == *previous && regions == *old);
-        if !same {
+        self.compose(target, kind, bounds, opacity, regions, paint)
+    }
+
+    fn compose(
+        &mut self,
+        target: &Target,
+        kind: Kind,
+        bounds: Rectangle,
+        opacity: f32,
+        regions: Vec<TileBounds>,
+        paint: impl FnOnce() -> Vec<Sprite>,
+    ) -> bool {
+        if let Self::Composed {
+            scene,
+            kind: previous,
+            regions: old,
+            handle,
+            ..
+        } = self
+            && Rc::ptr_eq(scene, &target.scene)
+            && kind == *previous
+            && (regions == *old || handle.as_mut().is_some_and(|layer| layer.reclip(&regions)))
+        {
+            *old = regions;
+        } else {
             let handle = if regions.is_empty() {
                 None
             } else {
@@ -68,7 +90,7 @@ impl<Kind: PartialEq> Layer<Kind> {
                 target.scene.animate(&regions, &sprites)
             };
             *self = Self::Composed {
-                size,
+                size: bounds.size(),
                 scene: target.scene.clone(),
                 kind,
                 regions,
@@ -147,25 +169,39 @@ pub(in crate::main_window) fn wave(mean: f32, amplitude: f32, speed: f32, phase:
 mod tests {
     use super::*;
     use campfire_application::live_video::{NativeLayer, NativeScene};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
+    #[derive(Default)]
     struct TestScene {
         attempts: Cell<usize>,
-        mounted: Rc<Cell<usize>>,
+        state: Rc<LayerState>,
         enabled: bool,
     }
 
-    struct Mounted(Rc<Cell<usize>>);
+    #[derive(Default)]
+    struct LayerState {
+        mounted: Cell<usize>,
+        regions: RefCell<Vec<TileBounds>>,
+        placement: Cell<(f32, f32)>,
+    }
+
+    struct Mounted(Rc<LayerState>);
 
     impl motion::Layer for Mounted {
-        fn place(&mut self, _: TileBounds, _: f32, _: f32) -> bool {
+        fn reclip(&mut self, regions: &[TileBounds]) -> bool {
+            self.0.regions.replace(regions.to_vec());
+            true
+        }
+
+        fn place(&mut self, _: TileBounds, zoom: f32, opacity: f32) -> bool {
+            self.0.placement.set((zoom, opacity));
             true
         }
     }
 
     impl Drop for Mounted {
         fn drop(&mut self) {
-            self.0.set(self.0.get() - 1);
+            self.0.mounted.set(self.0.mounted.get() - 1);
         }
     }
 
@@ -199,8 +235,8 @@ mod tests {
             if !self.enabled {
                 return None;
             }
-            self.mounted.set(self.mounted.get() + 1);
-            Some(Box::new(Mounted(self.mounted.clone())))
+            self.state.mounted.set(self.state.mounted.get() + 1);
+            Some(Box::new(Mounted(self.state.clone())))
         }
     }
 
@@ -220,12 +256,55 @@ mod tests {
     }
 
     #[test]
+    fn moving_and_closing_a_dialog_reclips_one_animation_and_still_updates_scale() {
+        let scene = Rc::new(TestScene {
+            enabled: true,
+            ..TestScene::default()
+        });
+        let mut target = Target::for_test(scene.clone());
+        let mut layer = Layer::default();
+        let area = Rectangle::with_size(Size::new(64., 144.));
+        let now = Instant::now();
+        let no_paint = || -> Vec<Sprite> { panic!("a clip change must not rasterize sprites") };
+        assert!(layer.compose(&target, (), area, 0.5, vec![], no_paint));
+        assert_eq!(scene.attempts.get(), 0);
+        assert!(layer.update(Some(&target), (), area, now, sprite_for_test));
+        let full = target.decoration_regions(area).1;
+        for offset in 1..64 {
+            let y = offset as f32;
+            let regions = vec![
+                TileBounds {
+                    height: y,
+                    ..full[0]
+                },
+                TileBounds {
+                    y: y + 32.,
+                    height: area.height - y - 32.,
+                    ..full[0]
+                },
+            ];
+            target.zoom = if offset < 32 { 1. } else { 1.5 };
+            assert!(layer.compose(&target, (), area, 0.5, regions.clone(), no_paint));
+            assert_eq!(*scene.state.regions.borrow(), regions);
+            assert_eq!(scene.state.placement.get(), (target.zoom, 0.5));
+        }
+        assert!(layer.compose(&target, (), area, 0.5, vec![], no_paint));
+        assert!(scene.state.regions.borrow().is_empty());
+        assert!(layer.update(Some(&target), (), area, now, no_paint));
+        assert_eq!(*scene.state.regions.borrow(), full);
+        assert_eq!(scene.state.placement.get(), (1.5, 1.));
+        assert_eq!(scene.attempts.get(), 1);
+        assert_eq!(scene.state.mounted.get(), 1);
+        drop(layer);
+        assert_eq!(scene.state.mounted.get(), 0);
+    }
+
+    #[test]
     fn unchanged_layout_keeps_one_layer_and_failure_is_not_retried_on_every_frame() {
         for enabled in [true, false] {
             let scene = Rc::new(TestScene {
-                attempts: Cell::new(0),
-                mounted: Rc::new(Cell::new(0)),
                 enabled,
+                ..TestScene::default()
             });
             let mut layer = Layer::default();
             let kind = ();
@@ -237,7 +316,7 @@ mod tests {
                 assert_eq!(layer.update(Some(&target), kind, area, now, paint), enabled);
             }
             assert_eq!(scene.attempts.get(), 1);
-            assert_eq!(scene.mounted.get(), usize::from(enabled));
+            assert_eq!(scene.state.mounted.get(), usize::from(enabled));
             area.x += 8.;
             layer.update(Some(&target), kind, area, now, paint);
             assert_eq!(
@@ -256,7 +335,7 @@ mod tests {
                 ));
             }
             assert_eq!(scene.attempts.get(), 1);
-            assert_eq!(scene.mounted.get(), 0);
+            assert_eq!(scene.state.mounted.get(), 0);
             layer.update(
                 Some(&target),
                 kind,
@@ -265,9 +344,9 @@ mod tests {
                 paint,
             );
             assert_eq!(scene.attempts.get(), 2);
-            assert_eq!(scene.mounted.get(), usize::from(enabled));
+            assert_eq!(scene.state.mounted.get(), usize::from(enabled));
             assert!(!layer.update(None, kind, area, now, || unreachable!()));
-            assert_eq!(scene.mounted.get(), 0);
+            assert_eq!(scene.state.mounted.get(), 0);
         }
     }
 }

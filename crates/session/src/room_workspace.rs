@@ -113,7 +113,38 @@ pub struct Setup {
     pub updater: Option<Arc<dyn campfire_application::updates::Backend>>,
 }
 
+/// The UI checks this only for shutdown. Each room has a distinct backlog,
+/// so dropping a failed room can never keep a later session busy.
+#[derive(Default)]
+struct HistoryActivity {
+    backlog: std::sync::Mutex<Option<campfire_networking::room::ChatBacklog>>,
+    processing: std::sync::atomic::AtomicBool,
+}
+
+impl HistoryActivity {
+    fn pending(&self) -> bool {
+        self.backlog
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|chat| chat.pending())
+            || self.processing.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn set_processing(&self, busy: bool) {
+        self.processing
+            .store(busy, std::sync::atomic::Ordering::Release);
+    }
+
+    fn retire(&self) {
+        self.set_processing(true);
+        self.backlog.lock().unwrap().take();
+    }
+}
+
 pub struct DesktopRoomWorkspace {
+    history: HistoryService,
+    history_activity: Arc<HistoryActivity>,
     handoff: handoff::Requests,
     worker: Worker<Intent>,
     input_level:
@@ -239,6 +270,8 @@ struct Controller {
     drafts_need_write: bool,
     unread_pending: Option<Instant>,
     file_jobs: files::FileJobs,
+    retired_writes: chat_actions::RetiredWrites,
+    history_activity: Arc<HistoryActivity>,
     history: HistoryService,
     attachment_files: LocalAttachments,
     identity_store: Arc<dyn IdentityStore>,
@@ -251,6 +284,7 @@ struct Controller {
 }
 
 struct Session {
+    opening_room_id: Option<String>,
     resume_voice: Option<VoiceChannel>,
     policy: management::Policy,
     timeline: timeline::Reads,
@@ -272,6 +306,7 @@ struct Session {
     publish_invitation: bool,
     transfers: files::Transfers,
     shared_pins: Vec<MessageKey>,
+    pending_send: Option<String>,
     message_changes: chat_actions::Changes,
     reactions: crate::chat::reactions::ReactionState,
     voice: WorkspaceVoice,
@@ -307,7 +342,7 @@ impl Controller {
                 .is_some_and(|room| room.sharing.is_watching())
             {
                 Duration::from_millis(8)
-            } else if self.room.is_some() {
+            } else if self.room.is_some() || self.retired_writes.awaiting_publication() {
                 POLL_INTERVAL
             } else {
                 Duration::from_millis(100)
@@ -346,11 +381,9 @@ impl Controller {
                     self.persist_drafts();
                 }
                 Ok(Intent::Send(channel, text, media, reply_to)) => {
-                    let event = match self.send(channel, text, media, reply_to) {
-                        Ok(()) => RoomEvent::SendAccepted,
-                        Err(error) => RoomEvent::SendFailed(error),
-                    };
-                    self.output.send(event);
+                    if let Err(error) = self.send(channel, text, media, reply_to) {
+                        self.output.send(RoomEvent::SendFailed(error));
+                    }
                 }
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
                 Ok(Intent::ReadTimeline(request)) => self.read_timeline(request),
@@ -437,6 +470,14 @@ impl Controller {
             self.poll_contacts();
             self.poll_friend_avatars();
             self.poll_room();
+            self.poll_retired_writes();
+            self.history_activity.set_processing(
+                !self.retired_writes.is_empty()
+                    || self
+                        .room
+                        .as_ref()
+                        .is_some_and(|room| room.message_changes.busy_for_update()),
+            );
             self.poll_timeline();
             self.persist_unread(false);
             let level = self
@@ -493,7 +534,8 @@ impl Controller {
         self.diagnostics.finish_export();
         self.stop_retention();
         self.cancel_calls();
-        self.room.take();
+        self.retire_room();
+        self.finish_history();
         let _ = self.contacts.stop_and_wait();
     }
 }
@@ -508,6 +550,7 @@ pub mod test_support {
     #[cfg(target_os = "linux")]
     pub use super::calls::tests::loopback_workspaces_cancel_and_confirm_private_contact_calls;
     pub use super::chat_actions::context_tests::a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers;
+    pub use super::chat_actions::context_tests::closing_a_room_finishes_accepted_message_changes;
     pub use super::files::tests::{
         file_catalog_keeps_media_filters_timestamps_and_old_pages,
         file_locator_error_does_not_prevent_a_later_retry,
@@ -520,6 +563,7 @@ pub mod test_support {
     };
     pub use super::handoff::tests::{
         device_handoff_journal, device_handoff_pair, device_handoff_round_trip,
+        switching_rooms_finishes_the_previous_rooms_deletion,
     };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;
@@ -527,9 +571,11 @@ pub mod test_support {
     pub use super::retention::tests::opening_a_room_drains_already_committed_cleanup_events;
     pub use super::screen_share::playback::tests::{
         explicit_preview_and_live_decoder_share_the_same_packet_bytes,
+        restoring_a_hidden_preview_decodes_the_first_requested_keyframe,
         screen_audio_output_failure_retries_without_spam_and_recovers,
     };
     pub use super::tests::diagnostics_export_keeps_live_counts_and_omits_profile_details;
+    pub use super::tests::installs_wait_for_unsaved_history;
     pub use super::tests::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure;
     pub use super::voice::tests::workspace_starts_without_audio_and_transmission_requires_an_open_gate;
     pub use super::voice_preferences::tests::applying_voice_preferences_preserves_the_portable_profile_format;

@@ -216,6 +216,15 @@ mod screen {
         }
 
         mod fixture {
+            slot_case!(
+                unit,
+                gaps_use_arrival_order_and_missing_audio_includes_the_ends
+            );
+            slot_case!(
+                unit,
+                screen_audio_is_opt_in_and_the_template_matches_the_receiver
+            );
+
             #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
             #[ignore = "Explicit local UDP impairment fixture with synthetic voice and video"]
             async fn impaired_voice_video() -> anyhow::Result<()> {
@@ -234,7 +243,10 @@ pub(crate) mod video {
     pub(crate) use campfire_media::video::EncodedVideoPacket;
     mod player {
         mod tests {
-            slot_case!(unit, cold_decoder_keeps_one_bounded_group_then_resumes_live_limits);
+            slot_case!(
+                unit,
+                cold_decoder_keeps_one_bounded_group_then_resumes_live_limits
+            );
 
             slot_case!(
                 unit,

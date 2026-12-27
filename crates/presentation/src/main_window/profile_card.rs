@@ -17,7 +17,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
 ) -> Option<Element<'_, Message>> {
     let panel = state.profile_card.as_ref()?;
     let (avatar_key, name, avatar) = if let Some(peer) = &panel.peer {
-        if let Some(member) = state.members.iter().find(|member| &member.id == peer) {
+        if let Some(member) = state.members.find(peer) {
             (
                 member.id.as_str(),
                 member.name.as_str(),
@@ -60,7 +60,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
     if let Some(member) = panel
         .peer
         .as_ref()
-        .and_then(|peer| state.members.iter().find(|member| &member.id == peer))
+        .and_then(|peer| state.members.find(peer))
     {
         body = body.push(
             text(state.copy.settings.status.mode(member.presence.mode))
@@ -127,7 +127,7 @@ pub(super) fn view<Workspace: RoomWorkspace, Exporter>(
             );
     }
     if let Some(peer) = &panel.peer
-        && let Some(member) = state.members.iter().find(|member| &member.id == peer)
+        && let Some(member) = state.members.find(peer)
         && let Some((label, action)) = super::room_management::organizer_action(state, member)
     {
         body = body

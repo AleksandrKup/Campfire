@@ -105,7 +105,14 @@ pub trait PlayerPage: fmt::Debug + Send + Sync {
     fn bind(&self, owner: raw_window_handle::WindowHandle<'_>) -> Result<PlayerLayout, WebError>;
     fn show(self: Arc<Self>, bounds: PlayerBounds) -> Result<Box<dyn PlayingVideo>, WebError>;
 }
+/// Only thread-safe player status may be read away from the window thread.
+/// Backends that have to pump native window events keep using poll.
+pub type PlayerProbe = Arc<dyn Fn() -> Result<bool, WebError> + Send + Sync>;
+
 pub trait PlayingVideo {
+    fn background_probe(&self) -> Option<PlayerProbe> {
+        None
+    }
     fn place(&self, bounds: PlayerBounds) -> Result<(), WebError>;
     fn poll(&mut self) -> Result<bool, WebError>;
 }

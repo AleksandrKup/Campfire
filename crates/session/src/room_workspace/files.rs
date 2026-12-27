@@ -333,21 +333,6 @@ impl Transfers {
         }
     }
 
-    pub(super) fn started(&mut self, id: &str, progress: Arc<files::progress::TransferProgress>) {
-        if let Some(file) = self.active.get_mut(id) {
-            if file.cancel_requested {
-                progress.cancel();
-            }
-            file.progress = Some(progress);
-        }
-    }
-
-    pub(super) fn saved(&mut self, id: &str, output: &Output<RoomEvent>) {
-        if let Some(file) = self.active.remove(id) {
-            file.report(output, FileStatus::Downloaded);
-        }
-    }
-
     pub(super) fn verified(&mut self, id: &str, success: bool, output: &Output<RoomEvent>) {
         if let Some(file) = self.active.remove(id) {
             let status = if success {
@@ -499,7 +484,11 @@ impl Controller {
                 clipboard_images,
                 caption,
             } => {
-                if session.transfers.offer.is_some() {
+                if self.history.write_state()
+                    == campfire_application::history::HistoryWriteState::Full
+                {
+                    FileUpdate::Sent(Err(FileError::Queue(QueueUnavailable::Full)))
+                } else if session.transfers.offer.is_some() {
                     FileUpdate::Sent(Err(FileError::Busy))
                 } else {
                     match session.offer_files(destination.channel, paths, clipboard_images, caption)
@@ -793,14 +782,23 @@ impl Session {
         }
         let (attachment, local, own) =
             self.locate_attachment(attachment_files, history, &destination.room_id, target)?;
-        let command = match operation {
+        let (command, progress) = match operation {
             FileOperation::Download if local.is_some() => return Ok(FileStatus::Downloaded),
             FileOperation::Download if own => return Err(FileError::FileUnavailable),
-            FileOperation::Download => Command::Download {
-                peer: target.message.author_id.clone(),
-                attachment,
-            },
-            FileOperation::Verify if !own && local.is_some() => Command::VerifyFile(attachment),
+            FileOperation::Download => {
+                let request = files::DownloadRequest::from(attachment);
+                let progress = request.progress();
+                (
+                    Command::Download {
+                        peer: target.message.author_id.clone(),
+                        request,
+                    },
+                    Some(progress),
+                )
+            }
+            FileOperation::Verify if !own && local.is_some() => {
+                (Command::VerifyFile(attachment), None)
+            }
             FileOperation::Locate
             | FileOperation::Verify
             | FileOperation::Cancel
@@ -820,7 +818,7 @@ impl Session {
                 destination: destination.clone(),
                 ticket,
                 target: target.clone(),
-                progress: None,
+                progress,
                 last_status: FileStatus::Queued,
                 cancel_requested: false,
             },

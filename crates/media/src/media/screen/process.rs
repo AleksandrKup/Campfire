@@ -1,12 +1,12 @@
 use super::*;
 use crate::media::codec_process::{CaptureSource, CaptureStatus, Client, Command, Control, Reply};
-use campfire_networking::video_wire::VideoEgressFeedback;
+use campfire_networking::video_wire::{CapturedVideo, VideoEgressFeedback};
 use std::time::Duration;
 
 impl Sharing {
     pub(crate) fn prepare(
         source: Source,
-        sender: tokio::sync::mpsc::Sender<Bytes>,
+        sender: tokio::sync::mpsc::Sender<CapturedVideo>,
         quality: ShareQuality,
         pressure: Arc<VideoSendPressure>,
         workers: &Arc<CodecWorkers<VideoEncoder>>,
@@ -50,7 +50,7 @@ impl Sharing {
 }
 
 struct CaptureClient {
-    sender: tokio::sync::mpsc::Sender<Bytes>,
+    sender: tokio::sync::mpsc::Sender<CapturedVideo>,
     pressure: Arc<VideoSendPressure>,
     stats: Arc<StreamStatistics>,
     control: Control,
@@ -111,11 +111,12 @@ impl CaptureClient {
             }
             let length = bytes.len();
             let enqueue_started = Instant::now();
+            let frame = CapturedVideo::new(bytes.into(), stopped.clone());
             let sent = runtime.block_on(async {
                 tokio::select! {
                     biased;
                     _ = stopped.changed() => Ok(false),
-                    result = self.sender.send(bytes.into()) => result.map(|_|true).context("Трансляция отключена"),
+                    result = self.sender.send(frame) => result.map(|_|true).context("Трансляция отключена"),
                 }
             })?;
             if !sent {

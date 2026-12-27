@@ -143,6 +143,16 @@ impl EventSource<contacts::Event> for ContactsConnection {
 
 pub use crate::files::uploads::UploadPause;
 
+/// One place in the old room's bounded queue. It cannot be reused for a
+/// different command or published on a subsequently opened connection.
+pub struct ClosingRevision(tokio::sync::mpsc::OwnedPermit<room::Command>);
+
+impl ClosingRevision {
+    pub fn publish(self, change: crate::chat::revisions::MessageChange) {
+        self.0.send(room::Command::ChangeMessage(change));
+    }
+}
+
 pub struct RoomConnection {
     runtime: room::RoomHandle,
     identity: SessionId,
@@ -160,8 +170,45 @@ impl From<room::RoomHandle> for RoomConnection {
 }
 
 impl RoomConnection {
-    pub fn try_room_event(&self) -> Result<room::Event, std::sync::mpsc::TryRecvError> {
-        self.runtime.events.try_recv()
+    // The change queue and the archive can fill independently. Only the
+    // reader for chat traffic should wait while the writer catches up.
+    pub fn set_edits_full(&self, full: bool) {
+        use std::sync::atomic::Ordering;
+        if self.runtime.edits_full.load(Ordering::Relaxed) != full {
+            self.runtime.edits_full.store(full, Ordering::Release);
+        }
+    }
+
+    pub fn reserve_closing_revision(&self) -> Result<ClosingRevision, QueueUnavailable> {
+        self.runtime
+            .commands
+            .clone()
+            .try_reserve_owned()
+            .map(ClosingRevision)
+            .map_err(unavailable)
+    }
+
+    /// Keep processing accepted edits after the media session has closed.
+    pub fn take_remaining_events(&mut self) -> std::sync::mpsc::Receiver<room::Event> {
+        self.runtime.take_remaining_events()
+    }
+
+    pub fn chat_backlog(&self) -> room::ChatBacklog {
+        self.runtime.chat_backlog.clone()
+    }
+
+    pub fn try_room_event(
+        &self,
+        on_chat: impl FnOnce(),
+    ) -> Result<room::Event, std::sync::mpsc::TryRecvError> {
+        let event = self.runtime.events.try_recv()?;
+        if event.is_chat_record() {
+            // Publish busy before acknowledging the last record. Exit must
+            // never observe a gap between the inbox and an asynchronous edit.
+            on_chat();
+            self.runtime.chat_backlog.delivered(&event);
+        }
+        Ok(event)
     }
 
     pub fn commands(&self) -> &dyn CommandSink<room::Command> {
@@ -188,6 +235,13 @@ impl RoomConnection {
 
     pub fn publish_contact(&self, address: iroh::EndpointAddr) {
         self.runtime.publish_contact(address);
+    }
+
+    pub fn remaining_history(
+        &self,
+    ) -> impl FnOnce(&str) -> Option<anyhow::Result<crate::history::Startup>> + Send + 'static + use<>
+    {
+        self.runtime.remaining_history()
     }
 
     pub fn take_initial_history(
@@ -221,8 +275,8 @@ impl RoomConnection {
     pub fn sharing_output(
         &self,
     ) -> (
-        &Sender<bytes::Bytes>,
-        &Sender<bytes::Bytes>,
+        &Sender<crate::video_wire::CapturedVideo>,
+        &Sender<campfire_audio::desktop_capture::CapturedAudio>,
         &Arc<crate::video_wire::VideoSendPressure>,
     ) {
         (

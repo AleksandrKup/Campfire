@@ -9,7 +9,7 @@ description = "Embedded DeepFilterNet3 stream adapter for Campfire"
 [dependencies]
 anyhow = "1"
 campfire-libdf-runtime = { path = "runtime" }
-ndarray = "=0.15.6"
+ndarray = "=0.16.1"
 
 [dev-dependencies]
 sha2 = "0.10"

@@ -197,7 +197,7 @@ pub async fn download(
 ) -> Result<PathBuf> {
     let result = async {
         let partial = store
-            .begin_download(&expected, &|| progress.cancellation_requested())
+            .begin_download(&expected, &|| progress.stop_request())
             .await
             .map_err(begin_download_error)?;
         let offset = partial.offset();
@@ -217,7 +217,7 @@ pub async fn download(
             Ok(response) => receive_partial(response, &expected, partial, &progress).await,
             Err(error) => {
                 partial
-                    .close(progress.cancellation_requested())
+                    .close(progress.discard_partial())
                     .await
                     .map_err(anyhow::Error::from_boxed)?;
                 Err(error)
@@ -229,6 +229,28 @@ pub async fn download(
         progress.fail(error);
     }
     result
+}
+
+impl super::DownloadRequest {
+    /// Shutdown or an offline peer can prevent the normal worker from starting.
+    /// Let the store discard an explicitly cancelled prefix under its usual lock.
+    pub(crate) async fn discard_cancelled(&self, store: &impl DownloadStorage) -> bool {
+        if !self.progress.discard_partial() {
+            return false;
+        }
+        let error = match store
+            .begin_download(&self.attachment, &|| self.progress.stop_request())
+            .await
+        {
+            Err(error) => begin_download_error(error),
+            Ok(partial) => match partial.close(true).await {
+                Ok(()) => cancellation_error(),
+                Err(error) => anyhow::Error::from_boxed(error),
+            },
+        };
+        self.progress.fail(&error);
+        true
+    }
 }
 
 fn begin_download_error(error: AttachmentIoError) -> anyhow::Error {
@@ -247,7 +269,7 @@ pub(super) async fn receive_download(
     progress: &TransferProgress,
 ) -> Result<PathBuf> {
     let partial = LocalAttachments::new(root)
-        .begin_download(expected, &|| progress.cancellation_requested())
+        .begin_download(expected, &|| progress.stop_request())
         .await
         .map_err(begin_download_error)?;
     receive_partial(reader, expected, partial, progress).await
@@ -267,7 +289,7 @@ where
     let partial = begin_download_with_open(
         &LocalAttachments::new(root),
         expected,
-        &|| progress.cancellation_requested(),
+        &|| progress.stop_request(),
         open_file,
     )
     .await
@@ -341,14 +363,14 @@ async fn receive_partial(
     }.await;
     if let Err(error) = received {
         partial
-            .close(progress.cancellation_requested() || error.is::<InvalidPayload>())
+            .close(progress.discard_partial() || error.is::<InvalidPayload>())
             .await
             .map_err(anyhow::Error::from_boxed)?;
         return Err(error);
     }
     if !progress.begin_saving() {
         partial
-            .close(true)
+            .close(progress.discard_partial())
             .await
             .map_err(anyhow::Error::from_boxed)?;
         return Err(cancellation_error());

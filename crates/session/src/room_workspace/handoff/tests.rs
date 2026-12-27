@@ -193,6 +193,24 @@ fn check_restored_session(
     );
     let reply = campfire_infrastructure::random_id();
     witness.send(TextChannel::General, reply.clone(), None, None)?;
+    let mut echoed = false;
+    room(
+        witness,
+        "local echo before draft acknowledgement",
+        |event| {
+            match event {
+                RoomEvent::Message(message) if message.own && message.text == reply => {
+                    echoed = true;
+                }
+                RoomEvent::SendAccepted => {
+                    assert!(echoed, "a queued command must not clear the draft");
+                    return Some(());
+                }
+                _ => {}
+            }
+            None
+        },
+    )?;
     room(
         client,
         "reply to transferred profile",
@@ -329,6 +347,64 @@ fn move_session(mut sender: Client, mut receiver: Client, cancel_first: bool) ->
     Ok(())
 }
 
+fn join_new_room(host: &mut Client, guest: &mut Client, name: &str) -> Result<RoomInfo> {
+    host.open(RoomRequest::Create(name.into()))?;
+    let info = opened(host)?;
+    let invite = if let Some(value) = info.invitation.clone() {
+        value
+    } else {
+        room(host, "invitation", |event| match event {
+            RoomEvent::Invitation(value) => Some(value.clone()),
+            _ => None,
+        })?
+    };
+    guest.open(RoomRequest::Join(invite))?;
+    ensure!(opened(guest)?.id == info.id);
+    Ok(info)
+}
+
+pub fn switching_rooms_finishes_the_previous_rooms_deletion(
+    root: &Path,
+    platform: Platform,
+) -> Result<()> {
+    use campfire_application::chat::room_actions::{ChatAction, MessageTarget};
+    let root = root.join(campfire_infrastructure::random_id());
+    let mut host = start(&paths(&root, "host")?, &platform)?;
+    let mut guest = start(&paths(&root, "guest")?, &platform)?;
+    let initial = join_new_room(&mut host, &mut guest, "Initial room")?;
+    member(&mut host, false, "guest joined")?;
+    member(&mut guest, false, "host joined")?;
+    host.send(TextChannel::General, "initial".into(), None, None)?;
+    let key = room(&mut host, "local row", |event| match event {
+        RoomEvent::Message(row) if row.own && row.text == "initial" => {
+            Some(MessageTarget::from(row))
+        }
+        _ => None,
+    })?;
+    room(&mut guest, "remote row", |event| match event {
+        RoomEvent::Message(row) if key.matches(row) => Some(()),
+        _ => None,
+    })?;
+    // Deliberately queue both intents without waiting for the disk response.
+    host.chat_action(ChatAction::Delete(key.clone()))
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    host.open(RoomRequest::Create("Next room".into()))?;
+    let next = opened(&mut host)?;
+    ensure!(next.id != initial.id);
+    let deleted = room(
+        &mut guest,
+        "deletion from the previous room",
+        |event| match event {
+            RoomEvent::MessageChanged(row) if key.matches(row) => {
+                Some(row.deleted && row.text.is_empty())
+            }
+            _ => None,
+        },
+    )?;
+    ensure!(deleted);
+    Ok(())
+}
+
 pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -> Result<()> {
     if voice {
         ensure!(std::env::var("CAMPFIRE_TEST_WORKSPACE_VOICE").as_deref() == Ok("1"));
@@ -351,18 +427,7 @@ pub fn device_handoff_round_trip(root: &Path, platform: Platform, voice: bool) -
     let mut host = start(&host_paths, &platform)?;
     let mut guest = start(&original, &platform)?;
     let laptop_client = start(&laptop, &platform)?;
-    host.open(RoomRequest::Create("Transfer room".into()))?;
-    let info = opened(&mut host)?;
-    let invite = if let Some(value) = info.invitation {
-        value
-    } else {
-        room(&mut host, "invitation", |event| match event {
-            RoomEvent::Invitation(value) => Some(value.clone()),
-            _ => None,
-        })?
-    };
-    guest.open(RoomRequest::Join(invite))?;
-    ensure!(opened(&mut guest)?.id == info.id);
+    let info = join_new_room(&mut host, &mut guest, "Transfer room")?;
     let account = member(&mut host, false, "guest on initial connection")?;
     let owner = member(&mut guest, false, "initial host")?;
     if voice {

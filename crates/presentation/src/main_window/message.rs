@@ -37,7 +37,6 @@ pub(super) enum Message {
         all_rooms: bool,
     },
     LocalShortcut(window::Id, local_shortcuts::Action, ShortcutBinding),
-    DismissHistory(window::Id),
     HistorySearch(history_search::Message),
     OpenSaved(String),
     RoomSearch(String),
@@ -89,6 +88,8 @@ pub(super) enum Message {
     WindowResized(window::Id, iced::Size),
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
+    CancelExit,
+    ExitWithoutSaving,
     Activation(WindowActivationEvent),
     MainOpened(window::Id),
     Tray(TrayEvent),
@@ -100,7 +101,8 @@ impl Message {
     pub(super) fn dismisses_menu(&self) -> bool {
         !matches!(
             self,
-            Self::TalkInput(..)
+            Self::CallEscape(_)
+                | Self::TalkInput(..)
                 | Self::ChatWeb(..)
                 | Self::Contacts(contacts::Message::Web(..))
                 | Self::Overlay(..)

@@ -40,6 +40,17 @@ impl Picture {
             _ => None,
         }
     }
+    /// Converting a native picture can wait for GPU readback. Run off the UI thread.
+    pub fn to_rgba(&self) -> Result<moq_video::convert::Rgba> {
+        Ok(match self {
+            Self::Local(surface) => surface.to_rgba(&Default::default())?,
+            #[cfg(windows)]
+            Self::Imported(..) => {
+                Surface::I420(self.to_i420()?.into_owned()).to_rgba(&Default::default())?
+            }
+        })
+    }
+
     pub(crate) fn to_i420(&self) -> Result<Cow<'_, I420>> {
         Ok(match self {
             Self::Local(s) => s.to_i420()?,

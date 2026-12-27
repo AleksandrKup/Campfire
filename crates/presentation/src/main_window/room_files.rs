@@ -21,13 +21,13 @@ use iced::{
     },
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-const MAX_LOCATED_FILES: usize = 256;
+const MAX_CACHED_FILES: usize = 256;
 
 #[derive(Clone, Copy)]
 pub struct RoomFilesCopy {
@@ -69,7 +69,7 @@ pub(super) enum Message {
     Media(super::chat_media::Message),
     Jump(MessageTarget, TextChannel),
     Filter(FileFilter),
-    Inspect(SessionId, FileTarget),
+    Inspect(SessionId, FileTarget, Surface, bool),
     CancelUpload(String, String),
     Image(images::Action),
     Pick,
@@ -87,6 +87,12 @@ pub(super) enum Message {
     Close,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Surface {
+    Chat,
+    Catalog,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     images: images::Images,
@@ -97,7 +103,7 @@ pub(super) struct State {
     selection: Option<Selection>,
     catalog: Option<Catalog>,
     transfers: HashMap<String, TrackedFile>,
-    inspected: VecDeque<(String, SessionId)>,
+    cache_order: VecDeque<(String, SessionId)>,
     uploads: Vec<OutgoingFile>,
     error: Option<FileError>,
 }
@@ -113,8 +119,58 @@ struct Selection {
 struct Catalog {
     filter: FileFilter,
     query: String,
+    listed_query: String,
     page: Option<FilePage>,
-    reading: Option<SessionId>,
+    reading: Option<CatalogRead>,
+    pagination: Pagination,
+    deleted_while_reading: HashSet<MessageTarget>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Pagination {
+    #[default]
+    Current,
+    Refresh,
+    // Keep entries readable after a failed refresh, but don't skip shifted rows.
+    Stale,
+}
+
+struct CatalogRead {
+    ticket: SessionId,
+    query: String,
+    filter: FileFilter,
+}
+
+impl Catalog {
+    fn ready(&self) -> bool {
+        self.reading.is_none() && self.pagination != Pagination::Refresh
+    }
+
+    fn start(
+        &mut self,
+        ticket: SessionId,
+        query: String,
+        page: usize,
+        filter: FileFilter,
+    ) -> FileAction {
+        if self.pagination == Pagination::Refresh {
+            self.pagination = Pagination::Stale;
+        }
+        self.reading = Some(CatalogRead {
+            ticket,
+            query: query.clone(),
+            filter,
+        });
+        FileAction::List {
+            query,
+            page,
+            filter,
+        }
+    }
+
+    fn finish(&mut self, ticket: SessionId) -> Option<CatalogRead> {
+        self.reading.take_if(|read| read.ticket == ticket)
+    }
 }
 
 struct TrackedFile {
@@ -125,9 +181,44 @@ struct TrackedFile {
     status: FileStatus,
     details: Option<TransferDetails>,
     retry_after: Option<Instant>,
+    visible: [bool; 2],
 }
 
 impl State {
+    fn visibility(&self, target: &FileTarget) -> [bool; 2] {
+        self.transfers
+            .get(&target.file_id)
+            .filter(|file| file.target == *target)
+            .map_or([false; 2], |file| file.visible)
+    }
+
+    // An operation gets a fresh ticket when restarted. Expiring an older cache
+    // entry for the same file must never cancel or hide the new transfer.
+    fn remember_cached_file(&mut self, id: String, ticket: SessionId) {
+        self.cache_order.push_back((id, ticket));
+        if self.cache_order.len() > MAX_CACHED_FILES {
+            // A visible row won't receive another on_show until it scrolls away.
+            // Keep the hard cap even when every row is visible, without re-querying.
+            let index = self
+                .cache_order
+                .iter()
+                .position(|(id, ticket)| {
+                    self.transfers
+                        .get(id)
+                        .is_none_or(|file| file.ticket != *ticket || !file.visible.contains(&true))
+                })
+                .unwrap_or(0);
+            if let Some((old_id, old_ticket)) = self.cache_order.remove(index)
+                && self
+                    .transfers
+                    .get(&old_id)
+                    .is_some_and(|file| file.ticket == old_ticket)
+            {
+                self.transfers.remove(&old_id);
+            }
+        }
+    }
+
     pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
         if self.destination == destination {
             return;
@@ -136,8 +227,12 @@ impl State {
             != destination.as_ref().map(|room| room.session_id)
         {
             self.transfers.clear();
-            self.inspected.clear();
+            self.cache_order.clear();
             self.uploads.clear();
+        } else {
+            for file in self.transfers.values_mut() {
+                file.visible = [false; 2];
+            }
         }
         self.images.invalidate(|_| true);
         self.view_id = destination.as_ref().map(|_| SessionId::unique());
@@ -154,7 +249,10 @@ impl State {
     }
 
     pub(super) fn accepts_drop(&self) -> bool {
-        self.sending.is_none() && self.catalog.is_none() && !self.images.is_open()
+        self.picker.is_none()
+            && self.sending.is_none()
+            && self.catalog.is_none()
+            && !self.images.is_open()
     }
 
     pub(super) fn is_sending(&self) -> bool {
@@ -162,14 +260,31 @@ impl State {
     }
 
     pub(super) fn needs_poll(&self) -> bool {
-        self.transfers
-            .values()
-            .any(|file| file.retry_after.is_some())
+        self.catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.pagination == Pagination::Refresh)
+            || self
+                .transfers
+                .values()
+                .any(|file| file.retry_after.is_some())
     }
 
-    /// Retry a bounded local lookup after backpressure, one request per UI tick.
+    /// Coalesce catalog invalidations and retry local lookups, one request per UI tick.
     pub(super) fn poll(&mut self) -> Option<FileRequest> {
         let destination = self.destination.clone()?;
+        if let Some(catalog) = self
+            .catalog
+            .as_mut()
+            .filter(|catalog| catalog.pagination == Pagination::Refresh)
+        {
+            let ticket = SessionId::unique();
+            let number = catalog.page.as_ref()?.number;
+            return Some(FileRequest {
+                destination,
+                ticket,
+                action: catalog.start(ticket, catalog.listed_query.clone(), number, catalog.filter),
+            });
+        }
         let file = self.transfers.values_mut().find(|file| {
             file.operation == FileOperation::Locate
                 && file
@@ -211,25 +326,23 @@ impl State {
     }
 
     pub(super) fn update(&mut self, message: Message) -> Option<FileRequest> {
-        let Some(destination) = self.destination.as_ref() else {
+        if self.destination.is_none() {
             if matches!(message, Message::Dropped(_)) {
                 self.error = Some(FileError::DestinationChanged);
             }
             return None;
-        };
+        }
         let ticket = SessionId::unique();
         let action = match message {
-            Message::Pick
-                if self.picker.is_none() && !self.is_sending() && self.catalog.is_none() =>
-            {
+            Message::Pick if self.accepts_drop() => {
                 self.picker = Some(ticket);
                 FileAction::Pick
             }
-            Message::PasteImage if self.picker.is_none() && self.accepts_drop() => {
+            Message::PasteImage if self.accepts_drop() => {
                 self.picker = Some(ticket);
                 FileAction::PasteImage
             }
-            Message::Dropped(path) if !self.is_sending() && self.catalog.is_none() => {
+            Message::Dropped(path) if self.accepts_drop() => {
                 self.select(vec![path]);
                 return None;
             }
@@ -267,15 +380,12 @@ impl State {
             Message::List
                 if self.selection.is_none() && self.picker.is_none() && self.catalog.is_none() =>
             {
-                self.catalog = Some(Catalog {
-                    reading: Some(ticket),
-                    ..Catalog::default()
-                });
-                FileAction::List {
-                    query: String::new(),
-                    page: 0,
-                    filter: FileFilter::All,
-                }
+                self.catalog.insert(Catalog::default()).start(
+                    ticket,
+                    String::new(),
+                    0,
+                    FileFilter::All,
+                )
             }
             Message::Query(query) => {
                 if let Some(catalog) = &mut self.catalog {
@@ -284,11 +394,13 @@ impl State {
                 return None;
             }
             Message::Find | Message::Previous | Message::Next | Message::Filter(_) => {
-                let catalog = self
-                    .catalog
-                    .as_mut()
-                    .filter(|catalog| catalog.reading.is_none())?;
+                let catalog = self.catalog.as_mut().filter(|catalog| catalog.ready())?;
                 let page = match message {
+                    Message::Previous | Message::Next
+                        if catalog.pagination != Pagination::Current =>
+                    {
+                        return None;
+                    }
                     Message::Previous => catalog.page.as_ref()?.number.checked_sub(1)?,
                     Message::Next => {
                         let page = catalog.page.as_ref()?;
@@ -296,32 +408,31 @@ impl State {
                     }
                     _ => 0,
                 };
-                if let Message::Filter(filter) = message {
-                    catalog.filter = filter;
-                }
-                catalog.reading = Some(ticket);
-                FileAction::List {
-                    query: catalog.query.clone(),
-                    page,
-                    filter: catalog.filter,
-                }
+                let filter = match message {
+                    Message::Filter(filter) => filter,
+                    _ => catalog.filter,
+                };
+                let query = match message {
+                    Message::Next | Message::Previous => &catalog.listed_query,
+                    _ => &catalog.query,
+                };
+                catalog.start(ticket, query.clone(), page, filter)
             }
             Message::CancelUpload(file_id, recipient) => {
                 FileAction::CancelUpload { file_id, recipient }
             }
-            Message::Inspect(view, target)
-                if self.view_id == Some(view) && !self.transfers.contains_key(&target.file_id) =>
-            {
-                while self.inspected.len() >= MAX_LOCATED_FILES {
-                    if let Some((id, previous)) = self.inspected.pop_front()
-                        && self.transfers.get(&id).is_some_and(|file| {
-                            file.operation == FileOperation::Locate && file.ticket == previous
-                        })
-                    {
-                        self.transfers.remove(&id);
+            Message::Inspect(view, target, surface, shown) if self.view_id == Some(view) => {
+                if let Some(file) = self.transfers.get_mut(&target.file_id) {
+                    if file.target == target {
+                        file.visible[surface as usize] = shown;
                     }
+                    return None;
                 }
-                self.inspected.push_back((target.file_id.clone(), ticket));
+                if !shown {
+                    return None;
+                }
+                let mut visible = [false; 2];
+                visible[surface as usize] = true;
                 self.transfers.insert(
                     target.file_id.clone(),
                     TrackedFile {
@@ -332,15 +443,22 @@ impl State {
                         status: FileStatus::Missing,
                         details: None,
                         retry_after: None,
+                        visible,
                     },
                 );
-                FileAction::File {
-                    target,
-                    operation: FileOperation::Locate,
-                }
+                self.remember_cached_file(target.file_id.clone(), ticket);
+                return Some(FileRequest {
+                    destination: self.destination.clone()?,
+                    ticket,
+                    action: FileAction::File {
+                        target,
+                        operation: FileOperation::Locate,
+                    },
+                });
             }
             Message::File(target, operation) => {
                 if matches!(operation, FileOperation::Download | FileOperation::Verify) {
+                    let visible = self.visibility(&target);
                     self.transfers.insert(
                         target.file_id.clone(),
                         TrackedFile {
@@ -351,6 +469,7 @@ impl State {
                             status: FileStatus::Queued,
                             details: None,
                             retry_after: None,
+                            visible,
                         },
                     );
                 }
@@ -362,7 +481,12 @@ impl State {
             }
             Message::Close if !self.is_sending() => {
                 self.selection = None;
-                self.catalog = None;
+                if self.catalog.take().is_some() {
+                    self.images.hide(Surface::Catalog, |_| true);
+                    for file in self.transfers.values_mut() {
+                        file.visible[Surface::Catalog as usize] = false;
+                    }
+                }
                 self.picker = None;
                 self.error = None;
                 return None;
@@ -371,7 +495,7 @@ impl State {
         };
         self.error = None;
         Some(FileRequest {
-            destination: destination.clone(),
+            destination: self.destination.clone()?,
             ticket,
             action,
         })
@@ -385,9 +509,9 @@ impl State {
             self.sending = None;
         }
         if let Some(catalog) = &mut self.catalog
-            && catalog.reading == Some(ticket)
+            && catalog.finish(ticket).is_some()
         {
-            catalog.reading = None;
+            catalog.deleted_while_reading.clear();
         }
         if let Some(file) = self
             .transfers
@@ -402,6 +526,8 @@ impl State {
                 file.retry_after = retry_lookup(error);
                 return;
             }
+            let id = file.target.file_id.clone();
+            self.remember_cached_file(id, ticket);
         }
         self.error = Some(error);
     }
@@ -451,13 +577,42 @@ impl State {
             }
             FileUpdate::Listed(result) if same_channel => {
                 if let Some(catalog) = &mut self.catalog
-                    && catalog.reading == Some(event.ticket)
+                    && let Some(read) = catalog.finish(event.ticket)
                 {
-                    catalog.reading = None;
                     match result {
-                        Ok(page) => catalog.page = Some(page),
+                        Ok(mut page) => {
+                            page.entries.retain(|entry| {
+                                !catalog.deleted_while_reading.contains(&entry.message)
+                            });
+                            catalog.pagination =
+                                if page.pages > 1 && !catalog.deleted_while_reading.is_empty() {
+                                    Pagination::Refresh
+                                } else {
+                                    Pagination::Current
+                                };
+                            catalog.listed_query = read.query;
+                            catalog.filter = read.filter;
+                            for file in self.transfers.values_mut() {
+                                if file.visible[Surface::Catalog as usize]
+                                    && !page
+                                        .entries
+                                        .iter()
+                                        .any(|entry| entry.message == file.target.message)
+                                {
+                                    file.visible[Surface::Catalog as usize] = false;
+                                }
+                            }
+                            self.images.hide(Surface::Catalog, |target| {
+                                !page.entries.iter().any(|entry| {
+                                    entry.message == target.message
+                                        && entry.files.iter().any(|file| file.id == target.file_id)
+                                })
+                            });
+                            catalog.page = Some(page);
+                        }
                         Err(error) => self.error = Some(error),
                     }
+                    catalog.deleted_while_reading.clear();
                 }
             }
             FileUpdate::Automatic { target } => {
@@ -474,6 +629,7 @@ impl State {
                 }) {
                     return;
                 }
+                let visible = self.visibility(&target);
                 self.transfers.insert(
                     target.file_id.clone(),
                     TrackedFile {
@@ -484,6 +640,7 @@ impl State {
                         status: FileStatus::Queued,
                         details: None,
                         retry_after: None,
+                        visible,
                     },
                 );
             }
@@ -512,6 +669,10 @@ impl State {
                     if status == FileStatus::Downloaded && file.status != status {
                         self.images.invalidate(|candidate| candidate == &target);
                     }
+                    let finished = file.operation != FileOperation::Locate
+                        && file.ticket == event.ticket
+                        && active_transfer(file.status)
+                        && !active_transfer(status);
                     file.status = status;
                     file.retry_after = match status {
                         FileStatus::Failed {
@@ -520,6 +681,9 @@ impl State {
                         } => retry_lookup(error),
                         _ => None,
                     };
+                    if finished {
+                        self.remember_cached_file(target.file_id, event.ticket);
+                    }
                 }
             }
             _ => {}
@@ -534,9 +698,29 @@ impl State {
         self.images.update(action, self.view_id, backend)
     }
     pub(super) fn deleted(&mut self, message: &RoomMessage) {
-        self.images.invalidate(|target| {
-            target.message.author_id == message.author_id && target.message.message_id == message.id
-        });
+        self.forget_message(MessageTarget::from(message));
+    }
+
+    fn forget_message(&mut self, message: MessageTarget) {
+        self.images.invalidate(|target| target.message == message);
+        self.transfers
+            .retain(|_, file| file.target.message != message);
+        if let Some(catalog) = &mut self.catalog {
+            if let Some(page) = &mut catalog.page {
+                page.entries.retain(|entry| entry.message != message);
+                // Even a deletion on another page can shift this page's offsets.
+                if page.pages > 1 {
+                    catalog.pagination = if catalog.reading.is_some() {
+                        Pagination::Stale
+                    } else {
+                        Pagination::Refresh
+                    };
+                }
+            }
+            if catalog.reading.is_some() {
+                catalog.deleted_while_reading.insert(message);
+            }
+        }
     }
 
     fn select(&mut self, paths: Vec<PathBuf>) {
@@ -696,7 +880,8 @@ impl State {
             );
         }
         let catalog = self.catalog.as_ref()?;
-        let ready = catalog.reading.is_none();
+        let ready = catalog.ready();
+        let can_page = ready && catalog.pagination == Pagination::Current;
         let mut panel = column![
             row![
                 text(copy.room_files).size(21).width(Length::Fill),
@@ -779,6 +964,7 @@ impl State {
                         entry.own,
                         copy,
                         ready,
+                        Surface::Catalog,
                     ));
                 }
                 entries = entries.push(item);
@@ -798,11 +984,11 @@ impl State {
                         button(copy.previous)
                             .style(appearance::quiet)
                             .on_press_maybe(
-                                (ready && page.number > 0).then_some(Message::Previous)
+                                (can_page && page.number > 0).then_some(Message::Previous)
                             ),
                         text(format!("{} / {}", page.number + 1, page.pages)),
                         button(copy.next).style(appearance::quiet).on_press_maybe(
-                            (ready && page.number + 1 < page.pages).then_some(Message::Next)
+                            (can_page && page.number + 1 < page.pages).then_some(Message::Next)
                         ),
                         space::horizontal(),
                     ]
@@ -832,6 +1018,7 @@ impl State {
             message.own,
             copy,
             enabled,
+            Surface::Chat,
         )
     }
 
@@ -842,6 +1029,7 @@ impl State {
         own: bool,
         copy: RoomFilesCopy,
         enabled: bool,
+        surface: Surface,
     ) -> Element<'a, Message> {
         let mut rows = column![].spacing(5);
         for file in files {
@@ -871,7 +1059,9 @@ impl State {
                 );
             let preview = self
                 .view_id
-                .filter(|_| campfire_application::chat::room_files::supports_image(&file.name))
+                .filter(|_| {
+                    local && campfire_application::chat::room_files::supports_image(&file.name)
+                })
                 .map(|view_id| {
                     (
                         view_id,
@@ -898,10 +1088,7 @@ impl State {
             let mut file_row = row![container(name).width(Length::Fill), text(size(file.size))]
                 .align_y(Alignment::Center)
                 .spacing(6);
-            let active = matches!(
-                status,
-                Some(FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving)
-            );
+            let active = status.is_some_and(active_transfer);
             if let Some(status) = status {
                 let label = match status {
                     FileStatus::Queued => Some(copy.queued.into()),
@@ -955,6 +1142,7 @@ impl State {
                 self.images.inline(
                     file_row.into(),
                     session,
+                    surface,
                     source,
                     tracked
                         .filter(|file| file.status == FileStatus::Downloaded)
@@ -1006,8 +1194,21 @@ impl State {
             rows = if let Some(view) = self.view_id.filter(|_| !own) {
                 rows.push(
                     sensor(item)
-                        .key((view, inspect_target.clone(), file.sha256.clone()))
-                        .on_show(move |_| Message::Inspect(view, inspect_target.clone())),
+                        .key((
+                            view,
+                            surface as usize,
+                            inspect_target.clone(),
+                            file.sha256.clone(),
+                        ))
+                        .on_hide(Message::Inspect(
+                            view,
+                            inspect_target.clone(),
+                            surface,
+                            false,
+                        ))
+                        .on_show(move |_| {
+                            Message::Inspect(view, inspect_target.clone(), surface, true)
+                        }),
                 )
             } else {
                 rows.push(item)
@@ -1015,6 +1216,13 @@ impl State {
         }
         rows.into()
     }
+}
+
+fn active_transfer(status: FileStatus) -> bool {
+    matches!(
+        status,
+        FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving
+    )
 }
 
 fn retry_lookup(error: FileError) -> Option<Instant> {
@@ -1123,7 +1331,12 @@ mod tests {
         state.set_destination(Some(destination(TextChannel::General)));
         let target = file_target("downloaded-zip");
         let request = state
-            .update(Message::Inspect(state.view_id.unwrap(), target.clone()))
+            .update(Message::Inspect(
+                state.view_id.unwrap(),
+                target.clone(),
+                Surface::Chat,
+                true,
+            ))
             .unwrap();
         state.apply(FileEvent {
             destination: request.destination.clone(),
@@ -1171,7 +1384,7 @@ mod tests {
         let view = state.view_id.unwrap();
         let target = file_target("downloaded-zip");
         let request = state
-            .update(Message::Inspect(view, target.clone()))
+            .update(Message::Inspect(view, target.clone(), Surface::Chat, true))
             .unwrap();
         assert!(matches!(
             request.action,
@@ -1182,7 +1395,7 @@ mod tests {
         ));
         assert!(
             state
-                .update(Message::Inspect(view, target.clone()))
+                .update(Message::Inspect(view, target.clone(), Surface::Chat, true))
                 .is_none()
         );
         state.apply(FileEvent {
@@ -1209,12 +1422,17 @@ mod tests {
         assert!(state.transfers.is_empty());
         assert!(
             state
-                .update(Message::Inspect(view, target.clone()))
+                .update(Message::Inspect(view, target.clone(), Surface::Chat, true))
                 .is_none()
         );
         assert!(
             state
-                .update(Message::Inspect(state.view_id.unwrap(), target))
+                .update(Message::Inspect(
+                    state.view_id.unwrap(),
+                    target,
+                    Surface::Chat,
+                    true
+                ))
                 .is_some()
         );
     }
@@ -1248,15 +1466,183 @@ mod tests {
             file_target("active"),
             FileOperation::Download,
         ));
-        for index in 0..MAX_LOCATED_FILES + 20 {
+        for index in 0..MAX_CACHED_FILES + 20 {
             state.update(Message::Inspect(
                 state.view_id.unwrap(),
                 file_target(&format!("file-{index}")),
+                Surface::Chat,
+                true,
             ));
         }
-        assert_eq!(state.inspected.len(), MAX_LOCATED_FILES);
-        assert_eq!(state.transfers.len(), MAX_LOCATED_FILES + 1);
+        assert_eq!(state.cache_order.len(), MAX_CACHED_FILES);
+        assert_eq!(state.transfers.len(), MAX_CACHED_FILES + 1);
         assert_eq!(state.transfers["active"].operation, FileOperation::Download);
+        assert!(!state.needs_poll());
+    }
+
+    #[test]
+    fn deleted_attachments_cannot_return_from_an_inflight_catalog_page() {
+        use campfire_application::chat::room_files::ArchivedFiles;
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let first = state.update(Message::List).unwrap();
+        let entry = ArchivedFiles {
+            message: file_target("file").message,
+            author: "Peer".into(),
+            channel: TextChannel::General,
+            timestamp: 1,
+            own: false,
+            files: vec![],
+            media: None,
+            media_payload: None,
+        };
+        let mut other = entry.clone();
+        other.message.author_id = "another".into();
+        let page = FilePage {
+            entries: vec![entry.clone(), other.clone()],
+            number: 0,
+            pages: 1,
+        };
+        let listed = |request: FileRequest| FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Listed(Ok(page.clone())),
+        };
+        state.apply(listed(first));
+        let refresh = state.update(Message::Find).unwrap();
+        state.forget_message(entry.message.clone());
+        let visible = |state: &State| {
+            state
+                .catalog
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .unwrap()
+                .entries
+                .clone()
+        };
+        assert_eq!(visible(&state), [other.clone()]);
+        state.apply(listed(refresh));
+        assert_eq!(visible(&state), [other]);
+        assert!(
+            state
+                .catalog
+                .as_ref()
+                .unwrap()
+                .deleted_while_reading
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn deletion_reloads_the_applied_page_and_coalesces_late_deletions() {
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let listed = |request: FileRequest, number, pages| FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Listed(Ok(FilePage {
+                entries: vec![],
+                number,
+                pages,
+            })),
+        };
+        let first = state.update(Message::List).unwrap();
+        state.apply(listed(first, 0, 3));
+        state.update(Message::Query("zip".into()));
+        let files = state.update(Message::Filter(FileFilter::Files)).unwrap();
+        state.apply(listed(files, 0, 3));
+        let next = state.update(Message::Next).unwrap();
+        state.apply(listed(next, 1, 3));
+        state.update(Message::Query("draft".into()));
+        let deleted = file_target("file").message;
+        state.forget_message(deleted.clone());
+        assert!(state.needs_poll());
+        assert!(state.update(Message::Next).is_none());
+        let refresh = state.poll().unwrap();
+        assert!(
+            matches!(&refresh.action, FileAction::List { query, page: 1, filter: FileFilter::Files } if query == "zip")
+        );
+        state.forget_message(deleted.clone());
+        assert!(state.poll().is_none());
+        state.apply(listed(refresh, 1, 3));
+        let retry = state.poll().unwrap();
+        state.apply(listed(retry, 1, 2));
+        assert!(!state.needs_poll());
+        assert!(state.update(Message::Next).is_none());
+        state.forget_message(deleted);
+        let failed = state.poll().unwrap();
+        state.reject(failed.ticket, FileError::Busy);
+        assert!(!state.needs_poll());
+        assert!(state.update(Message::Previous).is_none());
+        let images = state.update(Message::Filter(FileFilter::Images)).unwrap();
+        state.apply(FileEvent {
+            destination: images.destination,
+            ticket: images.ticket,
+            update: FileUpdate::Listed(Err(FileError::ReadHistory)),
+        });
+        assert!(!state.needs_poll());
+        let find = state.update(Message::Find).unwrap();
+        assert!(
+            matches!(find.action, FileAction::List { query, page: 0, filter: FileFilter::Files } if query == "draft")
+        );
+    }
+
+    #[test]
+    fn automatic_downloads_release_old_progress_without_evicting_a_retry() {
+        let mut state = State::default();
+        let destination = destination(TextChannel::General);
+        state.set_destination(Some(destination.clone()));
+        let download = |state: &mut State, target: FileTarget| {
+            let ticket = SessionId::unique();
+            for update in [
+                FileUpdate::Automatic {
+                    target: target.clone(),
+                },
+                FileUpdate::File {
+                    target,
+                    status: FileStatus::Downloaded,
+                },
+            ] {
+                state.apply(FileEvent {
+                    destination: destination.clone(),
+                    ticket,
+                    update,
+                });
+            }
+        };
+        let retried = file_target("retried");
+        download(&mut state, retried.clone());
+        let restart = state
+            .update(Message::File(retried, FileOperation::Download))
+            .unwrap();
+        let view = state.view_id.unwrap();
+        let zip = file_target("visible-zip");
+        state.update(Message::Inspect(view, zip.clone(), Surface::Chat, true));
+        let request = state
+            .update(Message::File(zip.clone(), FileOperation::Download))
+            .unwrap();
+        state.apply(FileEvent {
+            destination: destination.clone(),
+            ticket: request.ticket,
+            update: FileUpdate::File {
+                target: zip.clone(),
+                status: FileStatus::Downloaded,
+            },
+        });
+        for index in 0..MAX_CACHED_FILES + 30 {
+            download(&mut state, file_target(&format!("download-{index}")));
+        }
+        assert_eq!(state.transfers.len(), MAX_CACHED_FILES + 1);
+        assert_eq!(state.transfers["retried"].ticket, restart.ticket);
+        assert_eq!(state.transfers["retried"].status, FileStatus::Queued);
+        assert!(!state.transfers.contains_key("download-0"));
+        assert_eq!(state.transfers[&zip.file_id].status, FileStatus::Downloaded);
+        state.update(Message::Inspect(view, zip.clone(), Surface::Chat, false));
+        download(&mut state, file_target("new"));
+        assert!(!state.transfers.contains_key(&zip.file_id));
+        assert!(!state.needs_poll());
     }
 
     #[test]
@@ -1337,6 +1723,7 @@ mod tests {
         let mut state = State::default();
         state.set_destination(Some(destination(TextChannel::General)));
         state.update(Message::Dropped(std::env::temp_dir().join("selected-file")));
+        assert!(state.accepts_drop());
         for index in 0..MAX_ATTACHMENTS - 1 {
             paste_image(&mut state, vec![index as u8].into());
         }
@@ -1360,6 +1747,11 @@ mod tests {
         let original = destination(TextChannel::General);
         state.set_destination(Some(original.clone()));
         let request = state.update(Message::Pick).unwrap();
+        assert!(!state.accepts_drop());
+        state.update(Message::Dropped(
+            std::env::temp_dir().join("drop-behind-picker"),
+        ));
+        assert!(!state.dialog_open());
         state.set_destination(Some(Destination {
             channel: TextChannel::Games,
             ..original.clone()

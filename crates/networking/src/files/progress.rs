@@ -1,3 +1,4 @@
+use campfire_application::chat::attachment_storage::DownloadStop;
 use std::{
     sync::{
         Mutex,
@@ -35,7 +36,7 @@ pub struct TransferProgress {
     resumed: AtomicU64,
     started: Instant,
     state: Mutex<TransferState>,
-    cancellation: tokio::sync::watch::Sender<bool>,
+    cancellation: tokio::sync::watch::Sender<Option<DownloadStop>>,
 }
 #[derive(Clone, Debug)]
 pub struct TransferSnapshot {
@@ -69,7 +70,7 @@ pub(super) fn upload_cancellation_error() -> anyhow::Error {
 }
 impl TransferProgress {
     pub fn new(total: u64) -> Self {
-        let (cancellation, _) = tokio::sync::watch::channel(false);
+        let (cancellation, _) = tokio::sync::watch::channel(None);
         Self {
             total,
             transferred: AtomicU64::new(0),
@@ -106,14 +107,25 @@ impl TransferProgress {
     pub fn cancel(&self) {
         let state = self.state.lock().unwrap();
         if state.phase.cancellable() {
-            self.cancellation.send_replace(true);
+            self.cancellation.send_replace(Some(DownloadStop::Cancel));
         }
     }
     pub(super) fn revoke_upload(&self) {
-        self.cancellation.send_replace(true);
+        self.cancellation.send_replace(Some(DownloadStop::Cancel));
     }
-    pub(crate) fn cancellation_requested(&self) -> bool {
+    pub(crate) fn pause_download(&self) {
+        let state = self.state.lock().unwrap();
+        if state.phase.cancellable() && self.stop_request().is_none() {
+            self.cancellation.send_replace(Some(DownloadStop::Pause));
+        }
+    }
+
+    pub(super) fn stop_request(&self) -> Option<DownloadStop> {
         *self.cancellation.borrow()
+    }
+
+    pub(super) fn discard_partial(&self) -> bool {
+        self.stop_request() == Some(DownloadStop::Cancel)
     }
     pub(crate) fn resume_from(&self, bytes: u64) {
         self.resumed.store(bytes, Ordering::Relaxed);
@@ -121,7 +133,7 @@ impl TransferProgress {
     }
     pub async fn cancelled(&self) {
         let mut cancellation = self.cancellation.subscribe();
-        let _ = cancellation.wait_for(|cancelled| *cancelled).await;
+        let _ = cancellation.wait_for(Option::is_some).await;
     }
     pub fn receiving(&self) {
         self.state.lock().unwrap().phase = TransferPhase::Receiving;
@@ -140,7 +152,7 @@ impl TransferProgress {
     }
     fn begin_final_phase(&self, phase: TransferPhase) -> bool {
         let mut state = self.state.lock().unwrap();
-        if *self.cancellation.borrow() {
+        if self.stop_request().is_some() {
             return false;
         }
         state.phase = phase;
@@ -200,9 +212,9 @@ pub fn upload_cancellation_preserves_other_recipients_and_snapshot_metadata() {
     assert_eq!(resumed.progress.resumed, 25);
     assert_eq!(resumed.progress.transferred, 25);
     uploads.cancel("file-a", "peer-a");
-    assert!(first.cancellation_requested());
-    assert!(!second.cancellation_requested());
-    assert!(!other.cancellation_requested());
+    assert!(first.stop_request().is_some());
+    assert!(second.stop_request().is_none());
+    assert!(other.stop_request().is_none());
     first.fail(&upload_cancellation_error());
     assert_eq!(first.snapshot().phase, TransferPhase::Cancelled);
     second.complete();
@@ -229,7 +241,7 @@ pub(crate) mod tests {
         saved.advance(10);
         assert!(saved.begin_saving());
         saved.cancel();
-        assert!(!*saved.cancellation.borrow());
+        assert!(saved.stop_request().is_none());
         saved.complete();
         saved.cancel();
         let first = saved.snapshot();

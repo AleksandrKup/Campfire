@@ -7,8 +7,8 @@ use super::{
 };
 use anyhow::Error;
 use campfire_application::history::{
-    CleanupHistory, CleanupJob as Cleanup, HistoryError, HistoryJobs, MessageChangeJob as Edit,
-    ReactionHistory, RoomHistory, retention::CleanupEvent,
+    CleanupHistory, CleanupJob as Cleanup, HistoryError, HistoryJobs, HistoryWriteState,
+    MessageChangeJob as Edit, ReactionHistory, RoomHistory, retention::CleanupEvent,
 };
 use campfire_domain::chat::{
     ChatMessage, identity::MessageKey, reactions::ReactionChange, retention::RetentionPeriod,
@@ -45,8 +45,12 @@ impl<R: Reply> RoomHistory for HistoryStorage<R> {
             .map_err(Error::into_boxed_dyn_error)
     }
 
-    fn has_pending_messages(&self, room: &str) -> bool {
-        self.has_pending_messages(room)
+    fn write_state(&self) -> HistoryWriteState {
+        self.write_state()
+    }
+
+    fn flush_pending_messages(&self) -> bool {
+        self.retry_pending_messages()
     }
 
     fn message_is_pending(&self, room: &str, key: &MessageKey) -> bool {

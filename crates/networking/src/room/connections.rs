@@ -10,18 +10,39 @@ use tokio::sync::mpsc;
 
 const FIRST_ROOM_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) mod pending;
+mod streams;
+pub(super) use streams::{CHAT_DRAIN_TIMEOUT, ChatIntake};
+
+/// Only active, authorized connection instances receive pending revisions.
+pub(super) type FinalRevisions = BTreeMap<usize, Arc<[crate::chat::revisions::MessageChange]>>;
 pub(crate) mod transport;
 #[cfg(feature = "test-support")]
 use crate::reconnect_fixture;
 #[cfg(feature = "test-support")]
 use pending::SetupPhase;
 pub(super) use pending::{AttemptId, PendingConnections};
+
+// A peer may leave after writing its last complete record. Local closes,
+// revocations and protocol errors must still invalidate the reader immediately.
+pub(super) fn may_finish_chat(connection: &Connection) -> bool {
+    match connection.close_reason() {
+        None => true,
+        Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) => {
+            close.error_code == 0u32.into()
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Handshake {
     pub(super) member: Member,
 }
 
 pub(super) struct Candidate {
+    // Lives exactly as long as this setup, including cancellation while
+    // waiting for the remote roster.
+    pub(super) setup: Option<Arc<iroh::endpoint::Side>>,
     pub(super) attempt: Option<AttemptId>,
     pub(super) authorization: Option<super::admission::Permit>,
     pub(super) automatic_admission_deadline: Option<u64>,
@@ -33,7 +54,11 @@ pub(super) enum LinkStep {
     Bootstrap(tokio::sync::oneshot::Sender<(Box<Candidate>, Vec<Member>)>),
     Confirmed {
         sender: mpsc::Sender<RoomMessage>,
-        accepted: tokio::sync::oneshot::Sender<()>,
+        chat_sender: mpsc::Sender<RoomMessage>,
+        accepted: tokio::sync::oneshot::Sender<(
+            ChatIntake,
+            tokio::sync::watch::Receiver<FinalRevisions>,
+        )>,
     },
 }
 
@@ -300,6 +325,7 @@ async fn establish_handshake(
             remote_permit,
         );
         RoomMessage::SecureHello {
+            chat_stream: true,
             admission_delegations: admission.delegations.for_members(&members),
             access_decisions: admission.access.for_members(&members),
             invitation: Box::new(admission.invitation()),
@@ -321,58 +347,67 @@ async fn establish_handshake(
     } else {
         tokio::time::timeout_at(first_frame_deadline, read_wire(&mut receive_stream)).await??
     };
-    let (invitation, mut member, permit, grant, access_decisions, admission_delegations) =
-        match remote {
-            RoomMessage::AdmissionAuthorityRejected(decision) => {
-                let changed = admission.delegations.apply_many(vec![decision])?;
-                if !changed.is_empty() {
-                    let _ = internal
-                        .send(InternalRoomEvent::DelegationsChanged(changed))
-                        .await;
-                }
-                bail!(AdmissionFailure::AuthorityRevoked);
+    let (
+        invitation,
+        mut member,
+        permit,
+        grant,
+        access_decisions,
+        admission_delegations,
+        chat_stream,
+    ) = match remote {
+        RoomMessage::AdmissionAuthorityRejected(decision) => {
+            let changed = admission.delegations.apply_many(vec![decision])?;
+            if !changed.is_empty() {
+                let _ = internal
+                    .send(InternalRoomEvent::DelegationsChanged(changed))
+                    .await;
             }
-            RoomMessage::AccessRevoked(decision) => {
-                if admission.access.apply(decision.clone())? {
-                    let _ = internal
-                        .send(InternalRoomEvent::AccessChanged(decision))
-                        .await;
-                }
-                if admission.access.is_revoked(own.address.id) {
-                    let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
-                    bail!(AdmissionFailure::AccessRevoked);
-                }
-                bail!(AdmissionFailure::StaleAccessDecision);
+            bail!(AdmissionFailure::AuthorityRevoked);
+        }
+        RoomMessage::AccessRevoked(decision) => {
+            if admission.access.apply(decision.clone())? {
+                let _ = internal
+                    .send(InternalRoomEvent::AccessChanged(decision))
+                    .await;
             }
-            RoomMessage::AdmissionRejected {
-                expired_invitation,
-                retryable,
-            } => {
-                if expired_invitation {
-                    bail!(AdmissionFailure::InvitationExpired);
-                }
-                if retryable {
-                    bail!(AdmissionFailure::AwaitingApproval);
-                }
-                bail!(AdmissionFailure::Rejected);
+            if admission.access.is_revoked(own.address.id) {
+                let _ = internal.send(InternalRoomEvent::OwnAccessRevoked).await;
+                bail!(AdmissionFailure::AccessRevoked);
             }
-            RoomMessage::SecureHello {
-                invitation,
-                member,
-                permit,
-                grant,
-                access_decisions,
-                admission_delegations,
-            } => (
-                invitation,
-                *member,
-                permit,
-                grant.map(|permit| *permit),
-                access_decisions,
-                admission_delegations,
-            ),
-            _ => bail!(AdmissionFailure::ProtocolMismatch),
-        };
+            bail!(AdmissionFailure::StaleAccessDecision);
+        }
+        RoomMessage::AdmissionRejected {
+            expired_invitation,
+            retryable,
+        } => {
+            if expired_invitation {
+                bail!(AdmissionFailure::InvitationExpired);
+            }
+            if retryable {
+                bail!(AdmissionFailure::AwaitingApproval);
+            }
+            bail!(AdmissionFailure::Rejected);
+        }
+        RoomMessage::SecureHello {
+            chat_stream,
+            invitation,
+            member,
+            permit,
+            grant,
+            access_decisions,
+            admission_delegations,
+        } => (
+            invitation,
+            *member,
+            permit,
+            grant.map(|permit| *permit),
+            access_decisions,
+            admission_delegations,
+            chat_stream,
+        ),
+        _ => bail!(AdmissionFailure::ProtocolMismatch),
+    };
     ensure!(
         member.address.id == connection.remote_id(),
         AdmissionFailure::IdentityMismatch
@@ -516,6 +551,10 @@ async fn establish_handshake(
     internal
         .send(InternalRoomEvent::Candidate {
             link: Box::new(Candidate {
+                // Some pre-0.2.25 clients already send a visit identifier
+                // but publish the peer before confirming its roster. Only
+                // negotiated two-stream clients guarantee the two-phase setup.
+                setup: chat_stream.then(|| Arc::new(connection.side())),
                 attempt,
                 authorization,
                 automatic_admission_deadline,
@@ -533,7 +572,7 @@ async fn establish_handshake(
     // side accepted our grant or chose this connection over a duplicate.
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ConfirmRoster);
-    let roster = tokio::time::timeout(FIRST_ROOM_FRAME_TIMEOUT, async {
+    let exchange_roster = async {
         write_wire(&mut send_stream, &RoomMessage::Roster(bootstrap)).await?;
         let frame = read_wire(&mut receive_stream).await?;
         ensure!(
@@ -541,63 +580,60 @@ async fn establish_handshake(
             AdmissionFailure::ProtocolMismatch
         );
         Ok::<_, anyhow::Error>(frame)
+    };
+    let (roster, chat) = tokio::time::timeout(FIRST_ROOM_FRAME_TIMEOUT, async {
+        tokio::try_join!(
+            exchange_roster,
+            streams::open_chat(&connection, outgoing, chat_stream),
+        )
     })
     .await??;
-    let (sender, mut receiver) = mpsc::channel(128);
+    let (sender, control) = streams::Wire::channel((send_stream, receive_stream));
+    let (chat_sender, chat) = if let Some(stream) = chat {
+        let (sender, wire) = streams::Wire::channel(stream);
+        (sender, Some(wire))
+    } else {
+        (sender.clone(), None)
+    };
     let (accepted, activated) = tokio::sync::oneshot::channel();
     internal
         .send(InternalRoomEvent::Candidate {
             link,
-            step: LinkStep::Confirmed { sender, accepted },
+            step: LinkStep::Confirmed {
+                sender,
+                chat_sender,
+                accepted,
+            },
         })
         .await?;
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ActorAcceptance);
-    if activated.await.is_err() {
+    let Ok((intake, finish_writes)) = activated.await else {
         return Ok(false);
-    }
+    };
     tokio::spawn(async move {
-        let reader = async {
-            // Deliver the consumed roster in order, through the same active
-            // connection and revocation checks as all subsequent updates.
-            let mut next = Ok(roster);
-            while let Ok(message) = next {
-                if internal
-                    .send(InternalRoomEvent::Received(
-                        id.clone(),
-                        connection.stable_id(),
-                        message,
-                    ))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-                next = read_wire(&mut receive_stream).await;
-            }
+        let inbox = streams::Inbox {
+            id: &id,
+            connection: &connection,
+            internal: &internal,
+            intake,
         };
-        let writer = async {
-            while let Some(message) = receiver.recv().await {
-                write_wire(&mut send_stream, &message).await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        };
-        tokio::select! {
-            _ = reader => {}
-            _ = writer => {}
-            _ = connection.closed() => {}
-        }
+        let _ = inbox.run(roster, control, chat, finish_writes).await;
         let access_decision = super::access::decision_from_close(&connection);
         let delegation = super::delegations::decision_from_close(&connection);
-        let _ = internal
+        // The actor processes the accepted tail before removing this link.
+        if internal
             .send(InternalRoomEvent::Disconnected(
                 id,
                 connection.stable_id(),
                 access_decision,
                 delegation,
             ))
-            .await;
-        connection.close(0u32.into(), b"link ended");
+            .await
+            .is_err()
+        {
+            connection.close(0u32.into(), b"room ended");
+        }
     });
     Ok(true)
 }

@@ -57,6 +57,13 @@ pub trait PendingDownload: Send {
     fn publish(self) -> impl Future<Output = Result<PathBuf, AttachmentIoError>> + Send;
 }
 
+/// A room shutdown interrupts work but must leave a resumable partial intact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStop {
+    Pause,
+    Cancel,
+}
+
 pub trait DownloadStorage: Send + Sync {
     type Pending: PendingDownload;
 
@@ -64,6 +71,6 @@ pub trait DownloadStorage: Send + Sync {
     fn begin_download(
         &self,
         expected: &Attachment,
-        cancelled: &(impl Fn() -> bool + Sync),
+        stop: &(impl Fn() -> Option<DownloadStop> + Sync),
     ) -> impl Future<Output = Result<Self::Pending, AttachmentIoError>> + Send;
 }

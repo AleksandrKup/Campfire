@@ -17,7 +17,13 @@ impl Controller {
             let Some(session) = &mut self.room else {
                 return;
             };
-            let event = match session.connection.try_room_event() {
+            // An event can carry one revision, including a replayed snapshot.
+            // Leave it in the bounded transport queue while storage catches up.
+            // Voice, video and the active write are still polled below.
+            let event = match session
+                .connection
+                .try_room_event(|| self.history_activity.set_processing(true))
+            {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -27,7 +33,7 @@ impl Controller {
                         .map_or(RoomError::Disconnected, RoomError::ConnectionFailed);
                     self.cancel_calls();
                     self.cancel_share_preview();
-                    self.room.take();
+                    self.retire_room();
                     self.send_management_snapshot();
                     self.output.send(RoomEvent::Closed(error));
                     return;
@@ -42,7 +48,7 @@ impl Controller {
                     }
                     self.cancel_calls();
                     self.cancel_share_preview();
-                    self.room.take();
+                    self.retire_room();
                     self.send_management_snapshot();
                     self.output
                         .send(RoomEvent::Closed(RoomError::AccessRevoked));
@@ -117,6 +123,11 @@ impl Controller {
                     &room.id,
                 )));
             }
+            // Drain control events even when edits are backlogged. Only
+            // already-admitted events from the bounded queues may follow.
+            session
+                .connection
+                .set_edits_full(!session.message_changes.has_capacity());
             session.transfers.poll(&self.output);
             if !self.updates.installing() {
                 session.start_next_image(&self.attachment_files, &self.output);
@@ -229,6 +240,7 @@ impl Controller {
                     .flatten()
                     .map(|record| session.message_view(record.message))
                     .collect();
+                session.opening_room_id = None;
                 session.room = Some(room.clone());
                 session.room_name_pending = true;
                 let selected = self
@@ -279,8 +291,10 @@ impl Controller {
             Event::FileOfferFinished { success } => {
                 session.transfers.offer_finished(success, &self.output)
             }
-            Event::DownloadStarted { id, progress } => session.transfers.started(&id, progress),
-            Event::FileSaved { id, .. } => session.transfers.saved(&id, &self.output),
+            // The notification may arrive after poll has completed this download
+            // and verification has started for the same ID. Only the progress
+            // belonging to the current operation can finish it.
+            Event::FileSaved { .. } => session.transfers.poll(&self.output),
             Event::FileVerified { id, result } => {
                 session
                     .transfers
@@ -321,6 +335,18 @@ impl Controller {
             }
             Event::ConnectionStatus(status) => session.sharing.set_connections(status),
             Event::Members(members) => {
+                let identity = session.connection.identity();
+                session.sharing.reconcile_remote_monitors(
+                    &session.connection,
+                    &members,
+                    &mut session.voice,
+                    |event| {
+                        self.output.send(RoomEvent::ScreenShare {
+                            session: identity,
+                            event,
+                        })
+                    },
+                );
                 if members.len() > 1
                     && session.room.as_ref().is_some_and(|room| {
                         !room.private_call
@@ -399,6 +425,11 @@ impl Controller {
                 )
             }
             Event::Message(message) => {
+                // The event bridge has now handed this exact message to the
+                // journal or its retry queue. A successful try_send alone does
+                // not mean the network worker ever processed the command.
+                let accepted = message.author == session.own_id
+                    && session.pending_send.as_ref() == Some(&message.id);
                 let target = MessageKey::from(&message);
                 let location = session.connection.take_history_location(&target);
                 let received_at = location.map_or_else(crate::clock::timestamp, |(_, at)| at);
@@ -460,6 +491,10 @@ impl Controller {
                 } else if let Ok(Some(change)) = MessageChange::from_snapshot(&message) {
                     session.queue_change(message.author, change);
                 }
+                if accepted {
+                    session.pending_send = None;
+                    self.output.send(RoomEvent::SendAccepted);
+                }
             }
             Event::Reaction { actor, change } => {
                 session.receive_reaction(&self.history, &self.output, actor, change);
@@ -512,9 +547,8 @@ impl Session {
             return;
         }
         if self
-            .connection
-            .commands()
-            .try_send_with(&mut || {
+            .sharing
+            .publish_presence(self.connection.commands(), || {
                 let mut profile = settings.profile_presence.clone();
                 profile.activity = activity.map(str::to_owned);
                 let mut presence = Presence::profile_update(
@@ -525,15 +559,10 @@ impl Session {
                     speaking,
                 );
                 presence.hevc_decode = hevc_decode;
-                presence.sharing = capture.0;
-                presence.system_audio = capture.1;
-                self.sharing.fill_media_report(&mut presence);
-                Command::Presence(presence)
+                presence
             })
-            .is_ok()
         {
             self.published_voice = Some(advertised);
-            self.sharing.advertised = capture;
             self.sharing.hevc_advertised = Some(hevc_decode);
             self.sharing.telemetry_sent();
             if named_room.is_some() {

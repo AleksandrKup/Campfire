@@ -1,7 +1,9 @@
 use super::{Controller, Output, Session, message_view};
 use crate::chat::{
     ChatMessage, MessageKey,
-    reactions::{ReactionChange, ReactionEmoji, apply_and_save, valid_reaction_author},
+    reactions::{
+        ReactionChange, ReactionEmoji, ReactionState, apply_and_save, valid_reaction_author,
+    },
 };
 use campfire_application::{
     chat::{
@@ -10,9 +12,14 @@ use campfire_application::{
             ReactionCount, ReactionError, ReactionRequest, ReactionSummary, ReactionUpdate,
         },
     },
+    history::HistoryWriteState,
     room::{RoomEvent, RoomMessage},
+    session::QueueUnavailable,
 };
-use campfire_networking::{history::HistoryService, room::Command};
+use campfire_networking::{
+    history::{HistoryService, Index},
+    room::Command,
+};
 
 impl Controller {
     pub(super) fn react(&self, request: ReactionRequest) {
@@ -21,7 +28,12 @@ impl Controller {
             .as_ref()
             .filter(|session| session.room.is_some())
             .ok_or(ReactionError::Unavailable)
-            .and_then(|session| session.queue_reaction(request));
+            .and_then(|session| {
+                if self.history.write_state() == HistoryWriteState::Full {
+                    return Err(ReactionError::Queue(QueueUnavailable::Full));
+                }
+                session.queue_reaction(request)
+            });
         if let Err(error) = result {
             self.output
                 .send(RoomEvent::ReactionFailed { error, local: true });
@@ -29,16 +41,17 @@ impl Controller {
     }
 }
 
-impl Session {
-    pub(super) fn load_reactions(
+impl ReactionState {
+    pub(super) fn load_for_room(
         &mut self,
         history: &HistoryService,
         room_id: &str,
+        index: &Index,
     ) -> Option<RoomEvent> {
-        match history.load_reactions_matching(room_id, &|key| self.index.location(key).is_some()) {
+        match history.load_reactions_matching(room_id, &|key| index.location(key).is_some()) {
             Ok(loaded) => {
-                self.reactions.book = loaded.book;
-                self.reactions.writable = true;
+                self.book = loaded.book;
+                self.writable = true;
                 (loaded.skipped_records > 0).then_some(RoomEvent::Status(
                     super::Notice::ReactionsSkipped(loaded.skipped_records),
                 ))
@@ -51,6 +64,16 @@ impl Session {
                 })
             }
         }
+    }
+}
+
+impl Session {
+    pub(super) fn load_reactions(
+        &mut self,
+        history: &HistoryService,
+        room_id: &str,
+    ) -> Option<RoomEvent> {
+        self.reactions.load_for_room(history, room_id, &self.index)
     }
 
     fn queue_reaction(&self, request: ReactionRequest) -> Result<(), ReactionError> {
@@ -80,10 +103,22 @@ impl Session {
         actor: String,
         change: ReactionChange,
     ) {
+        let Some(room) = &self.room else {
+            return;
+        };
         let local = self.own_id == actor;
-        let result = self.record_reaction(history, actor, change, local);
+        let result = self
+            .reactions
+            .record(history, &room.id, &self.index, actor, change, local);
         match result {
-            Ok(Some(update)) => output.send(RoomEvent::Reactions(update)),
+            Ok(Some(target)) => output.send(RoomEvent::Reactions(ReactionUpdate {
+                target: MessageTarget {
+                    author_id: target.author().into(),
+                    message_id: target.id().into(),
+                },
+                summary: self.reaction_summary(&target),
+                local,
+            })),
             Ok(None) => {}
             Err(error) => output.send(RoomEvent::ReactionFailed { error, local }),
         }
@@ -99,29 +134,31 @@ impl Session {
             self.receive_reaction(history, output, actor, change);
         }
     }
+}
 
-    fn record_reaction(
+impl ReactionState {
+    /// The live room and its retiring event receiver use the same journal rules.
+    pub(super) fn record(
         &mut self,
         history: &HistoryService,
+        room_id: &str,
+        index: &Index,
         actor: String,
         change: ReactionChange,
         local: bool,
-    ) -> Result<Option<ReactionUpdate>, ReactionError> {
-        let Some(room) = &self.room else {
-            return Ok(None);
-        };
-        if !self.reactions.writable {
+    ) -> Result<Option<MessageKey>, ReactionError> {
+        if !self.writable {
             return if local {
                 Err(ReactionError::HistoryUnavailable)
             } else {
                 Ok(None)
             };
         }
-        let Some(row) = self.index.row(&change.target) else {
+        let Some(row) = index.row(&change.target) else {
             if local {
                 return Err(ReactionError::Unavailable);
             }
-            self.reactions.defer(actor, change);
+            self.defer(actor, change);
             return Ok(None);
         };
         if row.deleted {
@@ -132,25 +169,20 @@ impl Session {
             };
         }
         let received_at = crate::clock::timestamp().max(row.received_at);
-        let changed = apply_and_save(&mut self.reactions.book, &actor, &change, || {
+        let changed = apply_and_save(&mut self.book, &actor, &change, || {
             history
-                .append_reaction(&room.id, &actor, &change, received_at)
+                .append_reaction(room_id, &actor, &change, received_at)
                 .map_err(anyhow::Error::from_boxed)
         })
         .map_err(|error| {
             eprintln!("reaction history: {error:#}");
             ReactionError::Persist
         })?;
-        Ok((changed || local).then(|| ReactionUpdate {
-            target: MessageTarget {
-                author_id: change.target.author().into(),
-                message_id: change.target.id().into(),
-            },
-            summary: self.reaction_summary(&change.target),
-            local,
-        }))
+        Ok((changed || local).then_some(change.target))
     }
+}
 
+impl Session {
     pub(super) fn message_view(&self, message: ChatMessage) -> RoomMessage {
         let summary = if message.is_deleted() || self.reactions.book.is_empty() {
             ReactionSummary::new()

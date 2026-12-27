@@ -17,6 +17,7 @@ struct RecordingWorkspace {
     requests: Vec<Request>,
     save_error: Option<Error>,
     save_attempts: usize,
+    block_preview: bool,
 }
 
 impl Workspace for RecordingWorkspace {
@@ -54,6 +55,9 @@ impl Workspace for RecordingWorkspace {
         None
     }
     fn screen_share(&mut self, _: SessionId, request: Request) -> Result<(), Error> {
+        if self.block_preview && matches!(request, Request::LocalPreviewVisible(_)) {
+            return Err(Error::Queue(QueueUnavailable::Full));
+        }
         if matches!(request, Request::SetVolume { .. }) {
             self.save_attempts += 1;
             if let Some(error) = self.save_error {
@@ -143,6 +147,60 @@ fn slider_events(panel: &Panel, inputs: &[InputEvent]) -> Vec<Message> {
 }
 
 #[test]
+fn hiding_only_the_last_local_preview_suspends_work_and_restoring_retries() {
+    let mut panel = panel();
+    let mut workspace = RecordingWorkspace::default();
+    let session = Some(SessionId::unique());
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    panel.sync_local_preview(session, true, true, &mut workspace);
+    assert!(workspace.requests.is_empty());
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    workspace.block_preview = true;
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    assert!(panel.needs_poll());
+    workspace.block_preview = false;
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    assert!(!panel.needs_poll());
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(session, true, true, &mut workspace);
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(Some(SessionId::unique()), true, false, &mut workspace);
+    panel.sync_local_preview(None, false, false, &mut workspace);
+    assert_eq!(panel.suspended_preview, None);
+    assert!(matches!(
+        workspace.requests.as_slice(),
+        [
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(true),
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(true),
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(false)
+        ]
+    ));
+}
+
+#[test]
+fn switching_the_bitrate_mode_keeps_the_chosen_floor() {
+    let mut panel = panel();
+    let mut workspace = RecordingWorkspace::default();
+    let session = Some(SessionId::unique());
+    panel.update(Message::AutomaticBitrate(false), session, &mut workspace);
+    panel.update(Message::BitrateLimit(40), session, &mut workspace);
+    panel.update(Message::AutomaticBitrate(true), session, &mut workspace);
+    for (floor, expected_max) in [(0, 40), (80, 80), (100, 100)] {
+        panel.update(Message::BitrateFloor(floor), session, &mut workspace);
+        panel.update(Message::AutomaticBitrate(false), session, &mut workspace);
+        assert_eq!(panel.quality.minimum_bitrate_mbps, floor);
+        assert_eq!(panel.quality.bitrate_limit_mbps, Some(expected_max));
+        panel.update(Message::AutomaticBitrate(true), session, &mut workspace);
+        assert_eq!(panel.quality.minimum_bitrate_mbps, floor);
+        assert_eq!(panel.quality.bitrate_limit_mbps, None);
+    }
+}
+
+#[test]
 fn actual_slider_keyboard_and_control_wheel_preview_then_persist_without_release() {
     let arrow = Key::Named(key::Named::ArrowUp);
     for inputs in [
@@ -185,7 +243,7 @@ fn actual_slider_keyboard_and_control_wheel_preview_then_persist_without_release
                 Request::PreviewVolume { .. },
                 Request::SetVolume {
                     volume: 101,
-                    muted: false,
+                    mute: MuteChange::Keep,
                     ..
                 }
             ]
@@ -243,11 +301,71 @@ fn mute_uses_latest_preview_even_before_the_worker_snapshot_arrives() {
         workspace.requests.last(),
         Some(Request::SetVolume {
             volume: 185,
-            muted: true,
+            mute: MuteChange::Toggle,
             ..
         })
     ));
     assert!(panel.volume_saves.is_empty());
+}
+
+#[test]
+fn two_mute_clicks_and_a_slider_save_use_worker_order_before_any_snapshot() {
+    for initial in [false, true] {
+        let mut panel = panel();
+        panel.incoming.get_mut("friend").unwrap().muted = initial;
+        let mut workspace = RecordingWorkspace::default();
+        let session = Some(SessionId::unique());
+        for action in [
+            Message::Mute("friend".into()),
+            Message::EditVolume("friend".into(), 135),
+            Message::SaveVolume("friend".into()),
+            Message::Mute("friend".into()),
+        ] {
+            panel.update(action, session, &mut workspace);
+        }
+        let mut muted = initial;
+        let mut saved = Vec::new();
+        for request in workspace.requests {
+            if let Request::SetVolume { peer, volume, mute } = request {
+                assert_eq!(peer, "friend");
+                muted = mute.apply(muted);
+                saved.push((volume, muted));
+            }
+        }
+        assert_eq!(saved, [(100, !initial), (135, !initial), (135, initial)]);
+        assert!(!panel.has_pending_volume_save());
+    }
+}
+
+#[test]
+fn ending_a_call_does_not_require_a_second_queue_slot_or_a_monitor_ack() {
+    for existing in [false, true] {
+        let mut panel = panel();
+        let mut late = panel.incoming["friend"].clone();
+        late.peer = "other".into();
+        if !existing {
+            panel.apply(Event::MonitorStopped("friend".into()));
+        }
+        let mut workspace = RecordingWorkspace::default();
+        panel.update(
+            Message::Monitor("other".into(), true),
+            Some(SessionId::unique()),
+            &mut workspace,
+        );
+        panel.prepare_call_end(&mut workspace);
+        // The worker handles StopMonitoring inside End, even if the UI has
+        // not seen any Incoming yet. End needs only its own queue slot.
+        assert!(matches!(
+            workspace.requests.as_slice(),
+            [Request::Monitor { peer, enabled: true }] if peer == "other"
+        ));
+        panel.apply(Event::Incoming(late));
+        if existing {
+            panel.apply(Event::MonitorStopped("friend".into()));
+        }
+        panel.apply(Event::MonitorStopped("other".into()));
+        assert!(!panel.has_watchers());
+    }
 }
 
 #[test]

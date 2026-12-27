@@ -72,7 +72,16 @@ pub fn grouped_metadata_rejects_duplicates_excess_and_invalid_digests() {
     let mut message = message();
     message.attachments = (0..MAX_ATTACHMENTS).map(file).collect();
     assert!(message.valid_files());
+    let bytes = serde_json::to_vec(&message).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ChatMessage>(&bytes)
+            .unwrap()
+            .attachments
+            .len(),
+        MAX_ATTACHMENTS
+    );
     message.attachments.push(file(MAX_ATTACHMENTS));
+    assert!(serde_json::from_slice::<ChatMessage>(&serde_json::to_vec(&message).unwrap()).is_err());
     assert!(!message.valid_files());
     assert!(
         serde_json::from_value::<ChatMessage>(serde_json::to_value(&message).unwrap()).is_err()

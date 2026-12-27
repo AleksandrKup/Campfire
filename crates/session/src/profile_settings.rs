@@ -99,6 +99,7 @@ pub struct Settings {
     pub screen_frames_per_second: u32,
     #[serde(rename = "screen_mbps")]
     pub screen_megabits_per_second: u32,
+    #[serde(default = "legacy_screen_minimum_mbps")]
     pub screen_minimum_mbps: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_automatic_bitrate: Option<bool>,
@@ -124,6 +125,13 @@ pub struct Settings {
     pub missed_calls: MissedCalls,
     pub read_markers: ReadMarkers,
     pub pinned_messages: crate::pins::PinnedMessages,
+}
+
+// Old profiles without a saved floor used 40 Mbps, including on manual paths
+// where normalize_screen_bitrate clamps it to the saved ceiling. A brand new
+// profile must let auto bitrate leave room for every viewer's audio.
+fn legacy_screen_minimum_mbps() -> u32 {
+    40
 }
 
 impl Default for Settings {
@@ -175,7 +183,7 @@ impl Default for Settings {
             screen_encoder: EncoderMode::default(),
             screen_frames_per_second: 60,
             screen_megabits_per_second: 40,
-            screen_minimum_mbps: 40,
+            screen_minimum_mbps: 0,
             screen_automatic_bitrate: None,
             share_audio: true,
             share_audio_source: Default::default(),

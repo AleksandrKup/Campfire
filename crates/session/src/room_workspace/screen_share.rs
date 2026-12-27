@@ -2,14 +2,18 @@ use super::{Controller, DesktopRoomWorkspace, Intent, WorkspaceVoice};
 use crate::platform::{AudioStart, RoomMedia, VideoCapture, VideoPreparation};
 use crate::profile_settings::{Settings, StreamVolume, persist_preferences};
 use campfire_application::{
+    capture_catalog::ScreenSource,
     room::RoomEvent,
     screen_share::{
-        Error, Event, Outgoing, PendingShare, Preferences, Readiness, Request,
+        EncoderMode, Error, Event, Outgoing, PendingShare, Preferences, Readiness, Request,
         ScreenAudioSelection, ShareQuality, StartRequest,
     },
-    session::{CommandSink, SessionId},
+    session::{CommandSink, QueueUnavailable, SessionId},
 };
-use campfire_networking::{room::Command, session::RoomConnection};
+use campfire_networking::{
+    room::{Command, Presence},
+    session::RoomConnection,
+};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -20,7 +24,7 @@ mod telemetry;
 pub(super) use crate::platform::AudioApplicationsCompletion as ApplicationsCompletion;
 pub(super) use preview::{PreviewJob, Requests};
 pub(super) mod playback;
-use playback::{Monitor, WatchedStream, is_sharing};
+use playback::{Monitor, WatchSource, WatchedStream};
 
 pub fn preferences(settings: &crate::profile_settings::Settings) -> Preferences {
     let limit = settings.screen_bitrate_limit();
@@ -122,12 +126,14 @@ impl Controller {
                     .map(|audio| sharing.start(request, audio, &session.connection, &self.settings))
             }
             Request::Stop => {
-                sharing.stop();
-                sharing.last_reported = Outgoing::Idle;
                 self.output.send(RoomEvent::ScreenShare {
                     session: identity,
-                    event: Event::Outgoing(Outgoing::Idle),
+                    event: sharing.stop(),
                 });
+                Ok(())
+            }
+            Request::LocalPreviewVisible(visible) => {
+                sharing.set_local_preview_visible(&session.own_id, &session.connection, visible);
                 Ok(())
             }
             Request::StopMonitoring => {
@@ -142,18 +148,20 @@ impl Controller {
             Request::Monitor { peer, enabled } => {
                 let local = peer == session.own_id;
                 let result = if enabled {
-                    if !is_sharing(&session.members, &peer) && !(local && sharing.active.is_some())
-                    {
-                        Err(Error::NotConnected)
+                    let source = if local {
+                        sharing.active.is_some().then_some(WatchSource::Local)
                     } else {
+                        WatchSource::remote(&session.members, &peer)
+                    };
+                    source.ok_or(Error::NotConnected).and_then(|source| {
                         sharing.watch(
                             &peer,
                             &session.connection,
                             &mut session.voice,
                             &self.settings,
-                            local,
+                            source,
                         )
-                    }
+                    })
                 } else {
                     sharing.unwatch(&peer, &session.connection, &mut session.voice);
                     Ok(())
@@ -198,13 +206,10 @@ impl Controller {
                     Err(Error::NotConnected)
                 }
             }
-            Request::SetVolume {
-                peer,
-                volume,
-                muted,
-            } => {
+            Request::SetVolume { peer, volume, mute } => {
                 if let Some(stream) = sharing.monitors.get_mut(&peer) {
                     let volume = volume.min(200);
+                    let muted = mute.apply(stream.muted);
                     let previous = self.settings.stream_volumes.insert(
                         peer.clone(),
                         StreamVolume {
@@ -249,16 +254,67 @@ type ActiveCapture = (
     Option<Box<dyn campfire_application::screen_share::AudioCaptureStatus>>,
 );
 
+#[derive(Default)]
+enum ShareStop {
+    #[default]
+    Clear,
+    Waiting(tokio::sync::oneshot::Receiver<()>),
+    Closed,
+}
+
+enum PendingVideo {
+    AfterStop {
+        source: ScreenSource,
+        deadline: Instant,
+    },
+    Preparing(PendingShare<VideoPreparation>),
+}
+
+impl PendingVideo {
+    fn start(
+        source: ScreenSource,
+        encoder: EncoderMode,
+        can_activate: bool,
+        now: Instant,
+        prepare: impl FnOnce(ScreenSource) -> VideoPreparation,
+    ) -> Self {
+        let deadline = now + Duration::from_secs(45);
+        // Forced HEVC checks viewer compatibility before its first frame.
+        // The previous audience is still visible until the actor confirms Stop.
+        if encoder == EncoderMode::HardwareHevc && !can_activate {
+            Self::AfterStop { source, deadline }
+        } else {
+            Self::Preparing(PendingShare::new(prepare(source), deadline))
+        }
+    }
+
+    fn poll(
+        &mut self,
+        now: Instant,
+        can_activate: bool,
+        prepare: impl FnOnce(ScreenSource) -> VideoPreparation,
+    ) -> Readiness<anyhow::Error> {
+        match self {
+            Self::Preparing(pending) => pending.poll_for_activation(now, can_activate),
+            Self::AfterStop { deadline, .. } if now >= *deadline => Readiness::TimedOut,
+            Self::AfterStop { .. } if !can_activate => Readiness::Waiting,
+            Self::AfterStop { source, deadline } => {
+                let mut pending = PendingShare::new(prepare(source.clone()), *deadline);
+                let state = pending.poll(now);
+                *self = Self::Preparing(pending);
+                state
+            }
+        }
+    }
+}
+
 pub(super) struct Session {
-    pending: Option<(
-        PendingShare<VideoPreparation>,
-        Preferences,
-        Option<AudioStart>,
-    )>,
+    pending: Option<(PendingVideo, Preferences, Option<AudioStart>)>,
     applied_preferences: Option<Preferences>,
     active: Option<ActiveCapture>,
     media: Box<dyn RoomMedia>,
     monitors: HashMap<String, WatchedStream>,
+    local_preview_suspended: bool,
 
     telemetry: telemetry::Telemetry,
     pending_unwatch: Vec<String>,
@@ -266,6 +322,7 @@ pub(super) struct Session {
     last_reported: Outgoing,
     previous_audio_drops: Option<(u64, u64)>,
     pub(super) advertised: (bool, bool),
+    stop_delivery: ShareStop,
     pub(super) hevc_advertised: Option<bool>,
     pub(super) hevc_failed: bool,
 }
@@ -285,6 +342,7 @@ impl Session {
             active: None,
             media,
             monitors: HashMap::new(),
+            local_preview_suspended: false,
 
             telemetry: Default::default(),
             pending_unwatch: Vec::new(),
@@ -292,6 +350,7 @@ impl Session {
             last_reported: Outgoing::Idle,
             previous_audio_drops: None,
             advertised: (false, false),
+            stop_delivery: ShareStop::Clear,
             hevc_advertised: None,
             hevc_failed: false,
         }
@@ -320,14 +379,25 @@ impl Session {
         connection: &RoomConnection,
         voice: &mut WorkspaceVoice,
         settings: &Settings,
+        replacing: bool,
     ) -> Option<Event> {
         if settings.hide_own_stream {
             return None;
         }
-        Some(match self.watch(peer, connection, voice, settings, true) {
-            Ok(()) => Event::Incoming(self.monitors.get(peer)?.snapshot(peer)),
-            Err(error) => Event::Failed(error),
-        })
+        // A suspended decoder misses the new source's opening keyframe.
+        // Retire its old picture only once the replacement is ready.
+        if replacing
+            && self.local_preview_suspended
+            && self.monitors.get(peer).is_some_and(|stream| stream.local)
+        {
+            self.unwatch(peer, connection, voice);
+        }
+        Some(
+            match self.watch(peer, connection, voice, settings, WatchSource::Local) {
+                Ok(()) => Event::Incoming(self.monitors.get(peer)?.snapshot(peer)),
+                Err(error) => Event::Failed(error),
+            },
+        )
     }
     pub(super) fn presence(&self) -> (bool, bool) {
         (
@@ -336,6 +406,56 @@ impl Session {
                 .as_ref()
                 .is_some_and(|(_, audio)| audio.is_some()),
         )
+    }
+
+    pub(super) fn publish_presence(
+        &mut self,
+        commands: &dyn CommandSink<Command>,
+        mut build: impl FnMut() -> Presence,
+    ) -> bool {
+        if matches!(self.stop_delivery, ShareStop::Closed) {
+            return false;
+        }
+        let capture = self.presence();
+        let result = commands.try_send_with(&mut || {
+            let mut presence = build();
+            presence.sharing = capture.0;
+            presence.system_audio = capture.1;
+            self.fill_media_report(&mut presence);
+            if self.advertised.0 && !capture.0 {
+                let (cleared, receipt) = tokio::sync::oneshot::channel();
+                self.stop_delivery = ShareStop::Waiting(receipt);
+                Command::ShareStopped { presence, cleared }
+            } else {
+                Command::Presence(presence)
+            }
+        });
+        match result {
+            Ok(()) => self.advertised = capture,
+            Err(QueueUnavailable::Full) => return false,
+            Err(QueueUnavailable::Closed) => {
+                self.stop_delivery = ShareStop::Closed;
+                return false;
+            }
+        }
+        true
+    }
+
+    fn can_activate(&mut self) -> Result<bool, Error> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        if let ShareStop::Waiting(receipt) = &mut self.stop_delivery {
+            match receipt.try_recv() {
+                Ok(()) => self.stop_delivery = ShareStop::Clear,
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Closed) => self.stop_delivery = ShareStop::Closed,
+            }
+        }
+        if matches!(self.stop_delivery, ShareStop::Closed) {
+            return Err(Error::NotConnected);
+        }
+        // A full command queue leaves the previous share advertised. A
+        // direct source change keeps its active producer and subscriptions.
+        Ok(self.active.is_some() || !self.advertised.0)
     }
 
     fn start(
@@ -350,20 +470,29 @@ impl Session {
             audio_enabled: request.audio.is_some(),
             audio_source: request.audio.unwrap_or(settings.share_audio_source),
         };
-        let preparation = self
-            .media
-            .prepare_video(request.source, request.quality, connection);
-        self.pending = Some((
-            PendingShare::new(preparation, Instant::now() + Duration::from_secs(45)),
-            preferences,
-            audio,
-        ));
+        let video = PendingVideo::start(
+            request.source,
+            preferences.quality.encoder,
+            self.can_activate() == Ok(true),
+            Instant::now(),
+            |source| {
+                self.media
+                    .prepare_video(source, preferences.quality, connection)
+            },
+        );
+        self.pending = Some((video, preferences, audio));
     }
 
-    fn stop(&mut self) {
-        self.pending = None;
+    pub(super) fn stop_for_call_end(&mut self) -> Option<Event> {
+        (self.active.is_some() || self.pending.is_some()).then(|| self.stop())
+    }
+
+    fn stop(&mut self) -> Event {
         self.active = None;
+        self.pending = None;
         self.media.release_idle_encoders();
+        self.last_reported = Outgoing::Idle;
+        Event::Outgoing(self.last_reported)
     }
 
     pub(super) fn poll(
@@ -377,25 +506,38 @@ impl Session {
     ) {
         let now = Instant::now();
         self.pending_unwatch.retain(|peer| {
-            connection
-                .try_send(Command::Watch {
+            matches!(
+                connection.try_send(Command::Watch {
                     peer: peer.clone(),
                     enabled: false,
-                })
-                .is_err()
+                }),
+                Err(QueueUnavailable::Full)
+            )
         });
         if self.last_reported != Outgoing::Starting && self.pending.is_some() {
             self.last_reported = Outgoing::Starting;
             publish(Event::Outgoing(Outgoing::Starting));
         }
-        if let Some((pending, _, _)) = &mut self.pending {
-            match pending.poll(now) {
+        let activation = self.can_activate();
+        if self.pending.is_some()
+            && let Err(error) = activation
+        {
+            self.pending = None;
+            publish(Event::Failed(error));
+        }
+        if let Some((pending, preferences, _)) = &mut self.pending {
+            match pending.poll(now, activation == Ok(true), |source| {
+                self.media
+                    .prepare_video(source, preferences.quality, connection)
+            }) {
                 Readiness::Waiting => {}
                 Readiness::Ready => {
-                    if let Some((pending, preferences, audio)) = self.pending.take() {
-                        self.active = None;
+                    if let Some((PendingVideo::Preparing(pending), preferences, audio)) =
+                        self.pending.take()
+                    {
+                        let replacing = self.active.take().is_some();
                         if let Some(event) =
-                            self.preview_own_stream(own_id, connection, voice, settings)
+                            self.preview_own_stream(own_id, connection, voice, settings, replacing)
                         {
                             publish(event);
                         }
@@ -444,6 +586,10 @@ impl Session {
             self.last_reported = Outgoing::Idle;
             publish(Event::Outgoing(Outgoing::Idle));
         }
+        if self.active.is_none() && self.monitors.contains_key(own_id) {
+            self.unwatch(own_id, connection, voice);
+            publish(Event::MonitorStopped(own_id.to_owned()));
+        }
         self.poll_player_errors(&mut publish);
         if now < self.next_sample {
             return;
@@ -485,6 +631,254 @@ impl Drop for Session {
     fn drop(&mut self) {
         for peer in self.monitors.keys() {
             self.media.remove_frame(peer);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{PreparedVideo, StreamPlayer};
+    use campfire_application::{
+        diagnostics::EncoderBackend,
+        media_statistics::{SourceRates, VideoSummary},
+        screen_share::{AudioCaptureStatus, CapturePreparation, CaptureStatus},
+    };
+    use std::{rc::Rc, sync::mpsc};
+
+    struct Media;
+    impl RoomMedia for Media {
+        fn prepare_video(
+            &self,
+            _: ScreenSource,
+            _: ShareQuality,
+            _: &RoomConnection,
+        ) -> VideoPreparation {
+            unreachable!()
+        }
+        fn release_idle_encoders(&self) {}
+        fn start_player(&self, _: &str) -> Box<dyn StreamPlayer> {
+            unreachable!()
+        }
+        fn remove_frame(&self, _: &str) {}
+    }
+
+    struct Capture {
+        _lifetime: Rc<()>,
+    }
+    impl CaptureStatus for Capture {
+        fn take_capture_error(&self) -> Option<String> {
+            None
+        }
+    }
+    impl AudioCaptureStatus for Capture {
+        fn dropped_packets(&self) -> u64 {
+            0
+        }
+    }
+    impl VideoCapture for Capture {
+        fn rates(&self) -> SourceRates {
+            unreachable!()
+        }
+        fn summary(&self) -> VideoSummary {
+            unreachable!()
+        }
+        fn encoder_backend(&self) -> Option<EncoderBackend> {
+            None
+        }
+    }
+
+    struct Preparation(mpsc::Receiver<()>);
+    impl CapturePreparation for Preparation {
+        type Error = anyhow::Error;
+        fn ready(&mut self) -> anyhow::Result<bool> {
+            Ok(self.0.try_recv().is_ok())
+        }
+    }
+    impl PreparedVideo for Preparation {
+        fn activate(self: Box<Self>) -> Box<dyn VideoCapture> {
+            panic!("a stopped preparation must never become live")
+        }
+    }
+
+    fn active_capture(lifetime: &Rc<()>) -> ActiveCapture {
+        let capture = || {
+            Box::new(Capture {
+                _lifetime: lifetime.clone(),
+            })
+        };
+        (capture(), Some(capture()))
+    }
+
+    #[test]
+    fn ending_a_call_stops_live_video_and_system_audio() {
+        let mut sharing = Session::new(Box::new(Media));
+        let lifetime = Rc::new(());
+        sharing.active = Some(active_capture(&lifetime));
+        assert_eq!(sharing.presence(), (true, true));
+        assert_eq!(
+            sharing.stop_for_call_end(),
+            Some(Event::Outgoing(Outgoing::Idle))
+        );
+        assert_eq!(Rc::strong_count(&lifetime), 1);
+        assert_eq!(sharing.presence(), (false, false));
+        assert_eq!(sharing.stop_for_call_end(), None);
+    }
+
+    #[test]
+    fn ending_a_call_cancels_both_initial_and_replacement_frames_even_if_ready() {
+        for replacing in [false, true] {
+            for already_ready in [false, true] {
+                let mut sharing = Session::new(Box::new(Media));
+                if replacing {
+                    sharing.active = Some(active_capture(&Rc::new(())));
+                }
+                let (ready, frame) = mpsc::channel();
+                let now = Instant::now();
+                let mut pending = PendingShare::new(
+                    VideoPreparation(Box::new(Preparation(frame))),
+                    now + Duration::from_secs(45),
+                );
+                assert!(matches!(pending.poll(now), Readiness::Waiting));
+                sharing.pending = Some((
+                    PendingVideo::Preparing(pending),
+                    preferences(&Settings::default()),
+                    Some(Box::new(|| panic!("cancelled audio started"))),
+                ));
+                sharing.last_reported = Outgoing::Starting;
+                if already_ready {
+                    ready.send(()).unwrap();
+                }
+                assert_eq!(
+                    sharing.stop_for_call_end(),
+                    Some(Event::Outgoing(Outgoing::Idle))
+                );
+                assert!(
+                    ready.send(()).is_err(),
+                    "late readiness must have no receiver"
+                );
+                assert_eq!(sharing.last_reported, Outgoing::Idle);
+                assert!(!sharing.busy_for_update());
+                assert_eq!(sharing.presence(), (false, false));
+            }
+        }
+    }
+
+    #[test]
+    fn restart_preserves_the_first_frame_until_the_actor_clears_previous_viewers() {
+        let (sender, mut commands) = tokio::sync::mpsc::channel(1);
+        let queue = campfire_networking::session::Queue(&sender);
+        let mut sharing = Session::new(Box::new(Media));
+        sharing.active = Some(active_capture(&Rc::new(())));
+        assert!(sharing.publish_presence(&queue, Presence::default));
+        assert_eq!(sharing.advertised, (true, true));
+        assert_eq!(sharing.can_activate(), Ok(true), "continuous source change");
+        sharing.stop();
+        assert!(!sharing.publish_presence(&queue, || panic!("queue is full")));
+        assert_eq!(sharing.advertised, (true, true));
+
+        let (ready, frame) = mpsc::channel();
+        ready.send(()).unwrap();
+        let now = Instant::now();
+        let mut pending = PendingVideo::start(
+            ScreenSource::Display(None),
+            EncoderMode::Automatic,
+            sharing.can_activate().unwrap(),
+            now,
+            |_| VideoPreparation(Box::new(Preparation(frame))),
+        );
+        let mut poll = |sharing: &mut Session| {
+            pending.poll(now, sharing.can_activate().unwrap(), |_| {
+                panic!("automatic mode should have prepared its first frame immediately")
+            })
+        };
+        assert!(matches!(poll(&mut sharing), Readiness::Waiting));
+        assert!(matches!(commands.try_recv(), Ok(Command::Presence(_))));
+        assert!(sharing.publish_presence(&queue, Presence::default));
+        assert!(matches!(poll(&mut sharing), Readiness::Waiting));
+        let Command::ShareStopped { presence, cleared } = commands.try_recv().unwrap() else {
+            panic!("missing stop notification")
+        };
+        assert!(!presence.sharing && !presence.system_audio);
+        assert!(matches!(poll(&mut sharing), Readiness::Waiting));
+        cleared.send(()).unwrap();
+        assert!(matches!(poll(&mut sharing), Readiness::Ready));
+    }
+
+    #[test]
+    fn forced_hevc_waits_for_the_stop_receipt_only_on_restart_and_keeps_its_deadline() {
+        let (sender, mut commands) = tokio::sync::mpsc::channel(1);
+        let queue = campfire_networking::session::Queue(&sender);
+        let mut sharing = Session::new(Box::new(Media));
+        sharing.active = Some(active_capture(&Rc::new(())));
+        sharing.advertised = (true, true);
+        let source = ScreenSource::Window("next".into());
+        let now = Instant::now();
+        let replacement = PendingVideo::start(
+            source.clone(),
+            EncoderMode::HardwareHevc,
+            sharing.can_activate().unwrap(),
+            now,
+            |_| VideoPreparation(Box::new(Preparation(mpsc::channel().1))),
+        );
+        assert!(matches!(replacement, PendingVideo::Preparing(_)));
+        sharing.stop();
+        let too_early = |_| -> VideoPreparation { panic!("old viewers still affect HEVC") };
+        let mut restart = PendingVideo::start(
+            source.clone(),
+            EncoderMode::HardwareHevc,
+            sharing.can_activate().unwrap(),
+            now,
+            too_early,
+        );
+        assert!(sharing.publish_presence(&queue, Presence::default));
+        let Command::ShareStopped { cleared, .. } = commands.try_recv().unwrap() else {
+            panic!("missing stop notification")
+        };
+        assert!(matches!(
+            restart.poll(now, sharing.can_activate().unwrap(), too_early),
+            Readiness::Waiting
+        ));
+        cleared.send(()).unwrap();
+        let late = now + Duration::from_secs(44);
+        let (_ready, frame) = mpsc::channel();
+        assert!(matches!(
+            restart.poll(late, sharing.can_activate().unwrap(), |actual| {
+                assert_eq!(actual, source);
+                VideoPreparation(Box::new(Preparation(frame)))
+            }),
+            Readiness::Waiting
+        ));
+        assert!(matches!(restart, PendingVideo::Preparing(_)));
+        let deadline = now + Duration::from_secs(45);
+        assert!(matches!(
+            restart.poll(deadline, true, |_| panic!("prepared twice")),
+            Readiness::TimedOut
+        ));
+        let mut expired =
+            PendingVideo::start(source, EncoderMode::HardwareHevc, false, now, too_early);
+        assert!(matches!(
+            expired.poll(deadline, true, |_| panic!("late receipt started capture")),
+            Readiness::TimedOut
+        ));
+    }
+
+    #[test]
+    fn a_closed_room_cancels_the_restart_before_or_after_enqueue() {
+        for accepted in [false, true] {
+            let (sender, commands) = tokio::sync::mpsc::channel(1);
+            let queue = campfire_networking::session::Queue(&sender);
+            let mut sharing = Session::new(Box::new(Media));
+            sharing.advertised = (true, true);
+            if accepted {
+                assert!(sharing.publish_presence(&queue, Presence::default));
+                assert_eq!(sharing.can_activate(), Ok(false));
+            }
+            drop(commands);
+            if !accepted {
+                assert!(!sharing.publish_presence(&queue, Presence::default));
+            }
+            assert_eq!(sharing.can_activate(), Err(Error::NotConnected));
         }
     }
 }

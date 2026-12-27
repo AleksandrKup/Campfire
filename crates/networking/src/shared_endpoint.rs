@@ -138,6 +138,11 @@ impl SharedEndpoint {
         Ok(Some((binding, receiver)))
     }
 
+    pub(super) fn binding_in_progress(&self) -> bool {
+        // A failed bind or a closed publisher cannot become ready by waiting.
+        self.binding.borrow().is_none() && self.binding.has_changed().is_ok()
+    }
+
     pub(super) fn handoff_binding(&self) -> Option<Binding> {
         self.binding.borrow().as_ref()?.as_ref().ok().cloned()
     }
@@ -228,4 +233,13 @@ pub(super) fn local_ipv4(endpoint: &Endpoint) -> Option<SocketAddrV4> {
         socket.set_ip(ip);
     }
     Some(socket)
+}
+
+#[test]
+fn endpoint_initialization_stops_waiting_if_the_publisher_is_gone() {
+    let (endpoint, publisher) = SharedEndpoint::new();
+    assert!(endpoint.binding_in_progress());
+    drop(publisher);
+    assert!(!endpoint.binding_in_progress());
+    assert!(endpoint.handoff_binding().is_none());
 }

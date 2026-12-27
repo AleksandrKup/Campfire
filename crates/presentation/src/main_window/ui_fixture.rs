@@ -40,7 +40,7 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
         revoked: Vec::new(),
         organizers: Vec::new(),
     });
-    state.members = (1_u8..=11)
+    let members = (1_u8..=11)
         .map(|number| RoomParticipant {
             advertises_avatar: false,
             avatar: None,
@@ -65,6 +65,7 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
             sharing: false,
         })
         .collect();
+    state.members.replace(members);
     state.voice.channel = Some(VoiceChannel::General);
     state.call_panel.voice_page = true;
     state.call_panel.streams_only = false;
@@ -108,13 +109,14 @@ pub(super) fn crowded_room<Workspace: RoomWorkspace, Exporter>(
 pub(super) fn stream_menu<Workspace: RoomWorkspace, Exporter>(
     mut state: MainWindow<Workspace, Exporter>,
 ) -> MainWindow<Workspace, Exporter> {
-    let member = state
-        .members
+    let mut members = state.members.to_vec();
+    let member = members
         .get_mut(1)
         .expect("the crowded-room fixture supplies remote participants");
     member.name = "Тестовая трансляция".into();
     member.sharing = true;
     let peer = member.id.clone();
+    state.members.replace(members);
     state
         .screen_share
         .apply(ScreenShareEvent::Incoming(Incoming {

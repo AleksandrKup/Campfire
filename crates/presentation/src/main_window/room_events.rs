@@ -1,14 +1,26 @@
 use super::{
     MAX_VISIBLE_MESSAGES, MainWindow, Message, RoomTransition, SavedRoom, Status, chat,
-    chat_actions, reactions, room_management,
+    chat_actions, reactions, room_drafts::Drafts, room_management,
 };
 use campfire_application::{
-    calls as call_workspace, chat::room_files::Destination as FileDestination,
-    history::retention::Event as RetentionEvent, notifications, room::RoomEvent,
-    room::RoomWorkspace, room::notice::Notice,
+    calls as call_workspace, chat::drafts::RoomDraftSnapshot,
+    chat::room_files::Destination as FileDestination, history::retention::Event as RetentionEvent,
+    notifications, room::RoomEvent, room::RoomWorkspace, room::notice::Notice,
 };
 use iced::Task;
 use std::{collections::HashMap, time::Instant};
+
+fn restore_composer(
+    drafts: &mut Drafts,
+    sending: &mut bool,
+    room_id: String,
+    snapshot: RoomDraftSnapshot,
+) {
+    // Answering a call can replace the session without a preceding Left.
+    // Its last message is drained in the background without a SendAccepted.
+    *sending = false;
+    drafts.restore(room_id, snapshot);
+}
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     pub(super) fn apply_room_event(&mut self, event: RoomEvent) -> Option<notifications::Delivery> {
@@ -74,7 +86,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .as_ref()
                     .is_some_and(|room| room.session_id == session)
                 {
-                    self.quality = snapshot;
+                    self.quality.replace(snapshot);
                 }
             }
             RoomEvent::Unread(room) => {
@@ -144,14 +156,14 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .skip(count)
                     .map(|message| chat::TimelineEntry::new(message, &self.time_zone, &[]))
                     .collect();
-                self.drafts.restore(room.id.clone(), drafts);
+                restore_composer(&mut self.drafts, &mut self.sending, room.id.clone(), drafts);
                 self.chat_actions = chat_actions::State::new(room.can_manage_shared_pins);
                 self.files.set_destination(Some(FileDestination {
                     room_id: room.id.clone(),
                     session_id: room.session_id,
                     channel: self.drafts.channel(),
                 }));
-                self.members.clear();
+                self.members = Default::default();
                 self.member_avatars.clear();
                 self.reset_room_call_state();
                 self.room_entry.dismiss();
@@ -181,20 +193,6 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 {
                     self.profile_card = None;
                 }
-                if self.members.len() != members.len()
-                    || self.members.iter().zip(&members).any(|(before, after)| {
-                        before.id != after.id
-                            || before.name != after.name
-                            || before.local != after.local
-                    })
-                {
-                    for entry in &mut self.messages {
-                        entry.refresh_mentions(&members);
-                    }
-                    for entry in self.timeline.rows_mut() {
-                        entry.refresh_mentions(&members);
-                    }
-                }
                 let mut previous = std::mem::take(&mut self.member_avatars);
                 let mut images = HashMap::with_capacity(previous.len());
                 for member in &mut members {
@@ -213,40 +211,28 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     }
                 }
                 self.member_avatars = images;
-                self.members = members;
+                if self.members.replace(members) {
+                    for entry in &mut self.messages {
+                        entry.refresh_mentions(&self.members);
+                    }
+                    for entry in self.timeline.rows_mut() {
+                        entry.refresh_mentions(&self.members);
+                    }
+                }
             }
             RoomEvent::MemberActivity { peer, activity } => {
-                if let Some(member) = self.members.iter_mut().find(|member| member.id == peer) {
+                if let Some(member) = self.members.activity_for(&peer) {
                     member.apply_activity(activity, self.voice);
                 }
             }
             RoomEvent::Message(message) => {
-                self.reactions.remember_message(&message);
-                if message.deleted {
-                    self.files.deleted(&message);
+                self.apply_chat_message(message, super::timeline::Arrival::Received)
+            }
+            RoomEvent::MessageChanged(message) => {
+                if let Some(room) = &self.room {
+                    self.history_search.archive_changed(&room.id);
                 }
-                self.chat_actions.message_changed(&message);
-                let previous = self.messages.iter_mut().find(|entry| {
-                    entry.message.author_id == message.author_id && entry.message.id == message.id
-                });
-                self.timeline.apply_live(
-                    &message,
-                    &self.time_zone,
-                    &self.members,
-                    previous.is_none(),
-                );
-                if let Some(previous) = previous {
-                    previous.replace(message, &self.time_zone, &self.members);
-                } else {
-                    if self.messages.len() == MAX_VISIBLE_MESSAGES {
-                        self.messages.pop_front();
-                    }
-                    self.messages.push_back(chat::TimelineEntry::new(
-                        message,
-                        &self.time_zone,
-                        &self.members,
-                    ));
-                }
+                self.apply_chat_message(message, super::timeline::Arrival::Revision)
             }
             RoomEvent::Timeline { request, result } => {
                 self.timeline
@@ -303,8 +289,11 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 }
             }
             RoomEvent::Updates(snapshot) => {
-                if snapshot.status == campfire_application::updates::Status::InstallerStarted {
-                    self.close_request = self.window;
+                if self.window.is_some() {
+                    super::window_lifecycle::ExitRequest::on_update(
+                        &mut self.close_request,
+                        snapshot.status,
+                    );
                 }
                 self.settings.apply_update(snapshot);
             }
@@ -402,7 +391,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     if let Ok(gain) = &result {
                         self.contacts.update_voice_gain(gain);
                     }
-                    self.participant_voice.apply(&mut self.members, result);
+                    self.participant_voice
+                        .apply(self.members.for_voice_update(), result);
                 }
             }
             RoomEvent::VoiceFailed { error, state } => {
@@ -436,19 +426,39 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::ReactionFailed { error, local } => self.reactions.failed(error, local),
             RoomEvent::Files(event) => self.files.apply(event),
-            RoomEvent::SendAccepted => {
+            RoomEvent::SendAccepted if self.sending => {
                 self.drafts.edit(String::new());
                 self.chat_mentions.close();
                 self.chat_actions.clear_reply();
                 self.chat_media.clear_selection();
                 self.sending = false;
             }
-            RoomEvent::SendFailed(error) => {
+            RoomEvent::SendFailed(error) if self.sending => {
                 self.sending = false;
                 self.status = Some(Status::error(error, self.copy.room_status));
             }
+            RoomEvent::SendAccepted | RoomEvent::SendFailed(_) => {}
         }
         None
+    }
+
+    fn apply_chat_message(
+        &mut self,
+        message: campfire_application::room::RoomMessage,
+        arrival: super::timeline::Arrival,
+    ) {
+        self.reactions.remember_message(&message);
+        if message.deleted {
+            self.files.deleted(&message);
+        }
+        self.chat_actions.message_changed(&message);
+        self.timeline.apply_message(
+            &mut self.messages,
+            message,
+            arrival,
+            &self.time_zone,
+            &self.members,
+        );
     }
 
     pub(super) fn deliver_notification(
@@ -459,4 +469,19 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             Task::future(self.notification_publisher.clone().deliver(delivery)).discard()
         })
     }
+}
+
+#[test]
+fn answering_a_call_releases_the_previous_send_and_restores_the_new_draft() {
+    let mut drafts = Drafts::default();
+    drafts.restore("chat".into(), RoomDraftSnapshot::default());
+    drafts.edit("Waiting for storage".into());
+    let mut sending = true;
+    let mut incoming = RoomDraftSnapshot::default();
+    incoming.texts[0] = "Unsent in the call".into();
+
+    restore_composer(&mut drafts, &mut sending, "call".into(), incoming);
+
+    assert!(!sending);
+    assert_eq!(drafts.text(), "Unsent in the call");
 }

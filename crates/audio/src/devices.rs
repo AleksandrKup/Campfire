@@ -19,6 +19,17 @@ use super::playback::{Mixer, MixerControl, OutputMixer};
 #[path = "devices/linux.rs"]
 mod linux;
 
+// The driver may invoke the output callback before play() returns. A staged
+// device must produce silence until the entire selection is committed.
+fn start_output<E>(
+    enabled: &AtomicBool,
+    health: &super::device_recovery::DeviceHealth,
+    play: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    enabled.store(false, Ordering::Release);
+    play().inspect_err(|_| health.fail())
+}
+
 pub(super) struct PreparedOutput {
     stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
@@ -94,13 +105,12 @@ impl PreparedOutput {
             health,
         })
     }
-    pub(super) fn start(&self) -> Result<()> {
-        self.enabled.store(true, Ordering::Relaxed);
-        if let Err(error) = self.stream.play() {
-            self.enabled.store(false, Ordering::Relaxed);
-            return Err(error.into());
-        }
+    pub(super) fn start_silent(&self) -> Result<()> {
+        start_output(&self.enabled, &self.health, || self.stream.play())?;
         Ok(())
+    }
+    pub(super) fn enable(&self) {
+        self.enabled.store(true, Ordering::Release);
     }
     pub(super) fn pause(&self) {
         self.enabled.store(false, Ordering::Relaxed);
@@ -113,12 +123,14 @@ impl Audio {
         sender: impl super::AudioPacketSender,
         input_id: &str,
         health: Arc<super::device_recovery::DeviceHealth>,
+        muted: Arc<AtomicBool>,
     ) -> Result<Stream> {
         let input =
             find_device(input_id, Host::default_input_device)?.context("Микрофон не найден")?;
         let config = input.default_input_config()?;
         let mut capture = MicrophonePacketizer::new(
             self,
+            muted,
             sender,
             config.sample_rate(),
             config.channels() as usize,
@@ -240,4 +252,31 @@ fn cpal_devices(host: &Host, include: impl Fn(&cpal::DeviceId) -> bool) -> Resul
         devices.push(AudioDevice { id, name });
     }
     Ok(catalog)
+}
+
+#[cfg(test)]
+#[test]
+fn staged_output_is_silent_during_start_and_after_an_aborted_selection() {
+    use super::device_recovery::{DeviceHealth, Retry};
+    use std::time::{Duration, Instant};
+
+    let enabled = AtomicBool::new(false);
+    let failed = DeviceHealth::default();
+    assert!(start_output(&enabled, &failed, || Err(())).is_err());
+    assert!(!enabled.load(Ordering::Acquire));
+    assert!(failed.failed());
+    assert!(failed.take_notice());
+    assert!(!failed.take_notice());
+    let now = Instant::now();
+    let mut retry = Retry::default();
+    assert!(!retry.due(failed.failed(), now));
+    assert!(retry.due(failed.failed(), now + Duration::from_secs(1)));
+    let restored = DeviceHealth::default();
+    start_output(&enabled, &restored, || {
+        assert!(!enabled.load(Ordering::Acquire));
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert!(!enabled.load(Ordering::Acquire));
+    assert!(!restored.failed());
 }

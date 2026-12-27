@@ -145,6 +145,7 @@ pub(crate) fn shared_udp_port_keeps_contacts_available_before_during_and_after_a
         );
     }
     host_handle.commands.blocking_send(RoomCommand::Text {
+        id: crate::identifiers::random_id(),
         channel: Default::default(),
         text: "Сообщение в комнате".into(),
         media: None,

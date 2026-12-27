@@ -105,6 +105,11 @@ impl Transfer {
 }
 
 impl ContactsConnection {
+    pub fn handoff_binding_in_progress(&self) -> bool {
+        self.shared()
+            .is_some_and(|endpoint| endpoint.binding_in_progress())
+    }
+
     pub fn offer_handoff(&self, device: SecretKey) -> Result<(Invitation, Transfer), Failure> {
         let endpoint = self.shared().ok_or(Failure::NotReady)?;
         let binding = endpoint.handoff_binding().ok_or(Failure::NotReady)?;

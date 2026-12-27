@@ -43,6 +43,9 @@ impl DesktopRoomWorkspace {
         let worker_media = platform.media.clone();
         let ui = platform.ui;
         let copy = platform.copy;
+        let history_status = history.clone();
+        let history_activity = Arc::<super::HistoryActivity>::default();
+        let worker_activity = history_activity.clone();
         let worker = Worker::start(move |requests, output, contact_output| {
             copy.select_language(&settings.interface_language);
             let retention = RetentionController::load(
@@ -112,6 +115,8 @@ impl DesktopRoomWorkspace {
                 drafts_need_write: false,
                 unread_pending: None,
                 file_jobs: files::FileJobs::default(),
+                retired_writes: Default::default(),
+                history_activity: worker_activity,
                 history,
                 attachment_files,
                 identity_store,
@@ -125,6 +130,8 @@ impl DesktopRoomWorkspace {
             .run(requests);
         })?;
         Ok(Self {
+            history: history_status,
+            history_activity,
             handoff,
             input_level,
             focused_talk,
@@ -145,6 +152,15 @@ impl DesktopRoomWorkspace {
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
+    fn history_write_state(&self) -> campfire_application::history::HistoryWriteState {
+        use campfire_application::history::HistoryWriteState;
+        let busy = self.history_activity.pending();
+        match self.history.write_state() {
+            HistoryWriteState::Idle if busy => HistoryWriteState::Writing,
+            state => state,
+        }
+    }
+
     fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable> {
         self.queue(Intent::ProfileFingerprints(peer))
     }

@@ -4,6 +4,45 @@ use crate::{call_states::CallOutcome, chat::MAX_CHAT_MESSAGE_BYTES};
 use campfire_infrastructure::profile_avatar::ProfileAvatar;
 use tokio::sync::mpsc;
 
+pub(super) fn chat_event(
+    id: String,
+    message: RoomMessage,
+    peers: &ConnectedPeers,
+) -> Option<Event> {
+    let (member, _, _) = peers.get(&id)?;
+    match message {
+        RoomMessage::ChangeMessage(change) if change.validate().is_ok() => {
+            Some(Event::MessageChanged { author: id, change })
+        }
+        RoomMessage::Reaction(change)
+            if change.is_valid(crate::chat::reactions::valid_reaction_author) =>
+        {
+            Some(Event::Reaction { actor: id, change })
+        }
+        RoomMessage::Text(mut message)
+            if message.text.len() <= MAX_CHAT_MESSAGE_BYTES
+                && message.id.len() <= 64
+                && message.validate_revision().is_ok()
+                && message.valid_files() =>
+        {
+            if message
+                .media
+                .as_ref()
+                .is_some_and(|media| !media.has_valid_metadata())
+            {
+                message.media = None;
+            }
+            message.reply_to = message
+                .reply_to
+                .filter(|reference| !reference.points_to(&id, &message.id));
+            message.author = id;
+            message.name = member.name.clone();
+            Some(Event::Message(message))
+        }
+        _ => None,
+    }
+}
+
 pub(super) async fn receive(
     id: String,
     message: RoomMessage,
@@ -13,42 +52,6 @@ pub(super) async fn receive(
     events: &mpsc::Sender<Event>,
 ) {
     match message {
-        RoomMessage::ChangeMessage(change) => {
-            if peers.contains_key(&id) && change.validate().is_ok() {
-                let _ = events
-                    .send(Event::MessageChanged { author: id, change })
-                    .await;
-            }
-        }
-        RoomMessage::Reaction(change) => {
-            if peers.contains_key(&id)
-                && change.is_valid(crate::chat::reactions::valid_reaction_author)
-            {
-                let _ = events.send(Event::Reaction { actor: id, change }).await;
-            }
-        }
-        RoomMessage::Text(mut message) => {
-            if let Some((member, _, _)) = peers.get(&id)
-                && message.text.len() <= MAX_CHAT_MESSAGE_BYTES
-                && message.id.len() <= 64
-                && message.validate_revision().is_ok()
-                && message.valid_files()
-            {
-                if message
-                    .media
-                    .as_ref()
-                    .is_some_and(|media| !media.has_valid_metadata())
-                {
-                    message.media = None;
-                }
-                message.reply_to = message
-                    .reply_to
-                    .filter(|reference| !reference.points_to(&id, &message.id));
-                message.author = id;
-                message.name = member.name.clone();
-                let _ = events.send(Event::Message(message)).await;
-            }
-        }
         RoomMessage::RequestAvatar(digest) => {
             if let Some((_, _, sender)) = peers.get(&id)
                 && let Some(avatar) = own_avatar.filter(|avatar| avatar.digest() == digest)

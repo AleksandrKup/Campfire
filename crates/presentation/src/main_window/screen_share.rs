@@ -4,8 +4,9 @@ use campfire_application::{
     devices::GraphicsAdapter,
     media_statistics::VideoSummary,
     screen_share::{
-        AudioApplicationId, EncoderMode, Error, Event, Incoming, Outgoing, Preferences, Preview,
-        Request, ScreenAudioSelection, ShareQuality, ShareResolution, StartRequest, Workspace,
+        AudioApplicationId, EncoderMode, Error, Event, Incoming, MuteChange, Outgoing, Preferences,
+        Preview, Request, ScreenAudioSelection, ShareQuality, ShareResolution, StartRequest,
+        Workspace,
     },
     session::{QueueUnavailable, SessionId},
 };
@@ -128,6 +129,8 @@ pub(super) struct Panel {
     listing: bool,
     previewing: bool,
     local_preview_available: bool,
+    suspended_preview: Option<SessionId>,
+    retry_preview_visibility: bool,
     preview: Option<image::Handle>,
     sources: Vec<SourceChoice>,
     windows: Vec<SourceChoice>,
@@ -166,6 +169,8 @@ impl Panel {
             listing: false,
             previewing: false,
             local_preview_available: false,
+            suspended_preview: None,
+            retry_preview_visibility: false,
             preview: None,
             sources: Vec::new(),
             windows: Vec::new(),
@@ -192,8 +197,33 @@ impl Panel {
         self.copy = copy;
     }
 
+    pub(super) fn sync_local_preview(
+        &mut self,
+        session: Option<SessionId>,
+        in_tray: bool,
+        own_window: bool,
+        workspace: &mut impl Workspace,
+    ) {
+        self.retry_preview_visibility = false;
+        let Some(session) = session else {
+            self.suspended_preview = None;
+            return;
+        };
+        let visible = !in_tray || own_window;
+        let was_visible = self.suspended_preview != Some(session);
+        if visible == was_visible {
+            return;
+        }
+        match workspace.screen_share(session, Request::LocalPreviewVisible(visible)) {
+            Ok(()) => self.suspended_preview = (!visible).then_some(session),
+            Err(Error::Queue(QueueUnavailable::Full)) => self.retry_preview_visibility = true,
+            Err(_) => {}
+        }
+    }
+
     pub(super) fn needs_poll(&self) -> bool {
-        !self.volume_saves.is_empty()
+        self.retry_preview_visibility
+            || !self.volume_saves.is_empty()
             || self.dialog
                 && (self.listing
                     || self.previewing
@@ -404,11 +434,11 @@ impl Panel {
                 Ok(())
             }
             Message::AutomaticBitrate(automatic) => {
-                self.quality.bitrate_limit_mbps = (!automatic).then_some(self.manual_bitrate);
                 if !automatic {
-                    self.quality.minimum_bitrate_mbps =
-                        self.quality.minimum_bitrate_mbps.min(self.manual_bitrate);
+                    self.manual_bitrate =
+                        self.manual_bitrate.max(self.quality.minimum_bitrate_mbps);
                 }
+                self.quality.bitrate_limit_mbps = (!automatic).then_some(self.manual_bitrate);
                 Ok(())
             }
             Message::BitrateLimit(limit) => {
@@ -518,7 +548,7 @@ impl Panel {
                         Request::SetVolume {
                             peer: peer.clone(),
                             volume,
-                            muted: !stream.muted,
+                            mute: MuteChange::Toggle,
                         },
                     )
                     .map(|()| {
@@ -531,21 +561,11 @@ impl Panel {
         }
     }
 
-    pub(super) fn stop_watching(
-        &mut self,
-        session: Option<SessionId>,
-        workspace: &mut impl Workspace,
-    ) {
+    pub(super) fn prepare_call_end(&mut self, workspace: &mut impl Workspace) {
         self.flush_volumes(workspace, true);
         if self.dialog {
             self.dialog = false;
             self.stop_preview(workspace);
-        }
-        if let Some(session) = session
-            && self.has_watchers()
-            && let Err(error) = workspace.screen_share(session, Request::StopMonitoring)
-        {
-            self.error = Some(error);
         }
     }
 
@@ -576,16 +596,16 @@ impl Panel {
             self.volume_saves.remove(peer);
             return Ok(());
         };
-        let Some(stream) = self.incoming.get(peer) else {
+        if !self.incoming.contains_key(peer) {
             self.volume_saves.remove(peer);
             return Ok(());
-        };
+        }
         let result = workspace.screen_share(
             session,
             Request::SetVolume {
                 peer: peer.to_owned(),
                 volume,
-                muted: stream.muted,
+                mute: MuteChange::Keep,
             },
         );
         if result == Err(Error::Queue(QueueUnavailable::Full)) {

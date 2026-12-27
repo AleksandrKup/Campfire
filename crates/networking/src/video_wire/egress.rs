@@ -2,7 +2,7 @@ use campfire_application::media_statistics::SendPressureSample;
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -11,9 +11,19 @@ use std::{
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct VideoEgressFeedback {
     pub viewers: usize,
+    /// A new group can arrive between two polls of the capture process.
+    #[serde(default)]
+    pub audience_epoch: u64,
     #[serde(default)]
     pub hevc_compatible: bool,
+    /// Local decoding consumes video, but is never a network or audio viewer.
+    #[serde(default)]
+    pub local_preview: bool,
     pub blocked_writes: u64,
+    /// Edge signal for withdrawing a recent upward probe. This is separate
+    /// from sustained delay, which can reduce an established target.
+    #[serde(default)]
+    pub queue_rises: u64,
     pub delay_samples: u64,
     pub loss_samples: u64,
     pub high_latency_path_active: bool,
@@ -23,19 +33,42 @@ pub struct VideoEgressFeedback {
     pub keyframe_request: u64,
 }
 
+impl VideoEgressFeedback {
+    pub fn video_requested(&self) -> bool {
+        self.viewers != 0 || self.local_preview
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Audience {
+    remote: usize,
+    hevc_compatible: bool,
+    local_preview: bool,
+    remote_epoch: u64,
+    keyframe_request: u64,
+}
+
+impl Audience {
+    fn needs_video(self) -> bool {
+        self.remote != 0 || self.local_preview
+    }
+}
+
 /// Shared counters and recent path estimates for one outgoing screen stream.
 #[derive(Default)]
 pub struct VideoSendPressure {
-    viewers: AtomicUsize,
-    hevc_compatible: AtomicBool,
+    // The encoder must never see a count from a new audience together
+    // with an old compatibility flag, even across a worker process.
+    audience: Mutex<Audience>,
+    demand_changed: tokio::sync::Notify,
     blocked_writes: AtomicU64,
+    queue_rises: AtomicU64,
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
     last_high_latency: Mutex<Option<Instant>>,
     // All viewers receive the same encoded stream. Use the lowest recent QUIC estimate.
     bandwidth_sample: Mutex<Option<(Instant, u64)>>,
     last_keyframe_request: Mutex<Option<Instant>>,
-    keyframe_request: AtomicU64,
 }
 
 impl VideoSendPressure {
@@ -48,43 +81,102 @@ impl VideoSendPressure {
     }
 
     pub fn update_from_client(&self, feedback: VideoEgressFeedback) {
-        self.set_viewers(feedback.viewers);
-        self.set_hevc_compatible(feedback.hevc_compatible);
+        self.update_audience(|current| {
+            current.remote = feedback.viewers;
+            current.remote_epoch = feedback.audience_epoch;
+            current.hevc_compatible = feedback.hevc_compatible;
+            current.local_preview = feedback.local_preview;
+            current.keyframe_request = feedback.keyframe_request;
+        });
         *self.bandwidth_sample.lock().unwrap() = feedback
             .bandwidth_estimate_bps
             .map(|bps| (Instant::now(), bps));
         self.blocked_writes
             .store(feedback.blocked_writes, Ordering::Relaxed);
+        self.queue_rises
+            .store(feedback.queue_rises, Ordering::Relaxed);
         self.delay_samples
             .store(feedback.delay_samples, Ordering::Relaxed);
         self.loss_samples
             .store(feedback.loss_samples, Ordering::Relaxed);
-        self.keyframe_request
-            .store(feedback.keyframe_request, Ordering::Relaxed);
         *self.last_high_latency.lock().unwrap() =
             feedback.high_latency_path_active.then(Instant::now);
     }
 
-    pub fn set_hevc_compatible(&self, compatible: bool) {
-        self.hevc_compatible.store(compatible, Ordering::Relaxed);
+    pub fn set_audience(&self, viewers: usize, hevc_compatible: bool) {
+        self.update_audience(|current| {
+            // A new QUIC stream cannot start with a predicted frame. Each new
+            // destination needs its own request even within the decoder cooldown.
+            if viewers > current.remote
+                || (viewers != 0 && current.hevc_compatible != hevc_compatible)
+            {
+                current.keyframe_request = current.keyframe_request.wrapping_add(1);
+            }
+            if current.remote == 0 && viewers != 0 {
+                current.remote_epoch = current.remote_epoch.wrapping_add(1);
+            }
+            current.remote = viewers;
+            current.hevc_compatible = hevc_compatible;
+        });
     }
 
-    pub fn set_viewers(&self, viewers: usize) {
-        self.viewers.store(viewers, Ordering::Relaxed);
+    pub fn set_local_preview(&self, enabled: bool) {
+        self.update_audience(|current| {
+            if enabled && !current.local_preview {
+                current.keyframe_request = current.keyframe_request.wrapping_add(1);
+            }
+            current.local_preview = enabled;
+        });
+    }
+
+    /// The epoch changes even when everyone leaves and rejoins between audio callbacks.
+    pub fn audio_audience(&self) -> Option<u64> {
+        let audience = self.audience.lock().unwrap();
+        (audience.remote != 0).then_some(audience.remote_epoch)
+    }
+
+    fn update_audience(&self, update: impl FnOnce(&mut Audience)) {
+        let mut current = self.audience.lock().unwrap();
+        let previous = *current;
+        update(&mut current);
+        current.hevc_compatible &= current.remote != 0;
+        if current.needs_video() != previous.needs_video()
+            || (current.needs_video() && current.keyframe_request != previous.keyframe_request)
+        {
+            // One capture loop per worker. Retain the permit across cancelled frame reads.
+            self.demand_changed.notify_one();
+        }
+    }
+
+    /// Returns false when an idle source can release its encoder without
+    /// waiting for the capture backend to produce another frame.
+    pub async fn wait_for_video_change(&self, handled: u64, encoding: bool) -> bool {
+        loop {
+            let current = *self.audience.lock().unwrap();
+            if current.needs_video() != encoding
+                || (encoding && current.keyframe_request != handled)
+            {
+                return current.needs_video();
+            }
+            self.demand_changed.notified().await;
+        }
     }
 
     pub fn feedback(&self) -> VideoEgressFeedback {
-        let viewers = self.viewers.load(Ordering::Relaxed);
+        let audience = *self.audience.lock().unwrap();
         let pressure = self.sample();
         VideoEgressFeedback {
-            viewers,
-            hevc_compatible: self.hevc_compatible.load(Ordering::Relaxed),
+            viewers: audience.remote,
+            audience_epoch: audience.remote_epoch,
+            hevc_compatible: audience.hevc_compatible,
+            local_preview: audience.local_preview,
             blocked_writes: pressure.blocked_writes,
+            queue_rises: self.queue_rises.load(Ordering::Relaxed),
             delay_samples: pressure.delay_samples,
             loss_samples: pressure.loss_samples,
             high_latency_path_active: self.high_latency_path_active(Instant::now()),
             bandwidth_estimate_bps: self.recent_bandwidth(Instant::now()),
-            keyframe_request: self.keyframe_request.load(Ordering::Relaxed),
+            keyframe_request: audience.keyframe_request,
         }
     }
 
@@ -94,8 +186,14 @@ impl VideoSendPressure {
             now.saturating_duration_since(previous) >= super::KEYFRAME_REQUEST_INTERVAL
         }) {
             *last = Some(now);
-            self.keyframe_request.fetch_add(1, Ordering::Relaxed);
+            self.request_stream_start();
         }
+    }
+
+    pub(crate) fn request_stream_start(&self) {
+        self.update_audience(|current| {
+            current.keyframe_request = current.keyframe_request.wrapping_add(1);
+        });
     }
 
     fn recent_bandwidth(&self, now: Instant) -> Option<u64> {
@@ -122,6 +220,10 @@ impl VideoSendPressure {
 
     pub(super) fn record(&self) {
         self.blocked_writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_queue_rise(&self) {
+        self.queue_rises.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn record_delay(&self) {
@@ -166,6 +268,10 @@ impl VideoPathDelay {
     pub(super) fn needs_sample(&self, now: Instant) -> bool {
         self.previous_sample
             .is_none_or(|(sampled, _)| now.saturating_duration_since(sampled) >= RTT_SAMPLE_PERIOD)
+    }
+
+    pub(super) fn began_rising(&self, now: Instant) -> bool {
+        self.elevated_since == Some(now)
     }
 
     pub(super) fn observe(&mut self, now: Instant, round_trip: Duration) -> bool {
@@ -273,9 +379,17 @@ pub(super) mod test_support {
         assert!(delay.needs_sample(now + ms(125)));
         assert!(!delay.observe(now + ms(125), ms(46)));
         assert!(!delay.observe(now + ms(250), ms(47)));
+        assert!(delay.began_rising(now + ms(250)));
+        let sender = VideoSendPressure::default();
+        let capture = VideoSendPressure::default();
+        sender.record_queue_rise();
+        capture.update_from_client(sender.feedback());
+        assert_eq!(capture.feedback().queue_rises, 1);
+        assert_eq!(capture.feedback().delay_samples, 0);
         assert!(!delay.observe(now + ms(375), ms(40)));
         assert!(!delay.observe(now + ms(500), ms(53)));
         assert!(!delay.observe(now + ms(625), ms(51)));
+        assert!(!delay.began_rising(now + ms(625)));
         assert!(delay.observe(now + ms(750), ms(49)));
         assert!(!delay.observe(now + ms(2800), ms(125)));
         assert!(!delay.observe(now + ms(3100), ms(149)));
@@ -304,4 +418,118 @@ pub(super) mod test_support {
         pressure.observe_path_rtt(now + Duration::from_millis(999), Duration::from_millis(20));
         assert!(!pressure.high_latency_path_active(now + PATH_ACTIVITY_WINDOW));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn local_preview_only_wakes_video_and_stays_out_of_the_remote_audience() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    source.set_local_preview(true);
+    worker.update_from_client(source.feedback());
+    assert!(worker.feedback().video_requested());
+    assert!(source.audio_audience().is_none() && worker.audio_audience().is_none());
+    assert!(!worker.feedback().hevc_compatible);
+    source.set_audience(2, true);
+    assert!(source.feedback().local_preview);
+    let first_audio = source.audio_audience().unwrap();
+    source.set_local_preview(false);
+    assert_eq!(source.audio_audience(), Some(first_audio));
+    assert!(source.feedback().hevc_compatible);
+    source.set_audience(0, false);
+    worker.update_from_client(source.feedback());
+    assert!(!worker.feedback().video_requested());
+    let mut pending =
+        std::pin::pin!(worker.wait_for_video_change(worker.feedback().keyframe_request, false));
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("a stale wake must not resume an idle encoder"),
+        _ = std::future::ready(()) => {}
+    }
+    source.set_audience(1, false);
+    worker.update_from_client(source.feedback());
+    tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap();
+    assert!(worker.audio_audience().is_some() && worker.feedback().video_requested());
+    assert_ne!(source.audio_audience(), Some(first_audio));
+    let handled = worker.feedback().keyframe_request;
+    let previous = worker.feedback().audience_epoch;
+    source.set_audience(0, false);
+    source.set_audience(1, false);
+    worker.update_from_client(source.feedback());
+    assert_ne!(worker.feedback().audience_epoch, previous);
+    assert_eq!(worker.audio_audience(), source.audio_audience());
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        worker.wait_for_video_change(handled, true),
+    )
+    .await
+    .unwrap();
+    let handled = worker.feedback().keyframe_request;
+    worker.update_from_client(source.feedback());
+    assert_eq!(handled, worker.feedback().keyframe_request);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn each_new_video_stream_gets_a_frame_and_the_last_departure_releases_a_stalled_encoder() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    source.set_audience(1, false);
+    source.request_keyframe(Instant::now());
+    worker.update_from_client(source.feedback());
+    let mut revision = worker.feedback().keyframe_request;
+    for viewers in [2, 3] {
+        source.set_audience(viewers, false);
+        worker.update_from_client(source.feedback());
+        assert_ne!(worker.feedback().keyframe_request, revision);
+        revision = worker.feedback().keyframe_request;
+        source.set_audience(viewers, false);
+        assert_eq!(source.feedback().keyframe_request, revision);
+    }
+    source.request_stream_start();
+    assert_ne!(source.feedback().keyframe_request, revision);
+    worker.update_from_client(source.feedback());
+    let handled = worker.feedback().keyframe_request;
+    let wait = worker.wait_for_video_change(handled, true);
+    let leave = async {
+        tokio::task::yield_now().await;
+        source.set_audience(0, false);
+        worker.update_from_client(source.feedback());
+    };
+    let (active, ()) =
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(wait, leave) })
+            .await
+            .unwrap();
+    assert!(!active);
+}
+
+#[cfg(test)]
+#[test]
+fn first_hevc_viewer_and_worker_feedback_are_published_as_one_snapshot() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            for index in 0..5_000 {
+                source.set_audience(index % 2, true);
+                worker.update_from_client(source.feedback());
+            }
+        });
+        barrier.wait();
+        for _ in 0..5_000 {
+            for pressure in [&source, &worker] {
+                let snapshot = pressure.feedback();
+                assert_eq!(snapshot.hevc_compatible, snapshot.viewers == 1);
+            }
+        }
+    });
+    assert!(worker.feedback().hevc_compatible);
+    source.set_audience(2, false);
+    worker.update_from_client(source.feedback());
+    assert_eq!(worker.feedback().viewers, 2);
+    assert!(!worker.feedback().hevc_compatible);
 }

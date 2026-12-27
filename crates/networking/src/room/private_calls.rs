@@ -152,6 +152,7 @@ pub(crate) mod tests {
         guest
             .commands
             .blocking_send(Command::Text {
+                id: crate::identifiers::random_id(),
                 channel: Default::default(),
                 text: "Private message".into(),
                 media: None,
@@ -174,6 +175,7 @@ pub(crate) mod tests {
                 room::protocol::write_wire(
                     &mut send_stream,
                     &RoomMessage::SecureHello {
+                        chat_stream: false,
                         admission_delegations: Vec::new(),
                         access_decisions: Vec::new(),
                         invitation: Box::new(invite.clone()),

@@ -108,7 +108,7 @@ pub(crate) struct WorkspaceVoice {
     state: VoiceState,
     last_spoke: Option<Instant>,
     screen_outputs: usize,
-    voice_peers: Option<Vec<String>>,
+    voice_peers: Option<Vec<campfire_networking::identity::EndpointId>>,
 }
 
 impl WorkspaceVoice {
@@ -233,41 +233,37 @@ impl WorkspaceVoice {
         self.state
     }
 
-    /// Switch streams on the existing mixer and preserve the room voice route.
-    pub(crate) fn change_devices(
+    /// Keep the previous streams and voice route until both devices and the
+    /// profile save succeed. The old headset may no longer be possible to open.
+    pub(super) fn prepare_devices(
         &mut self,
         connection: &RoomConnection,
         previous: &Preferences,
         next: &Preferences,
-    ) -> Result<(), SaveError> {
+    ) -> Result<Option<campfire_audio::DeviceChange<'_>>, SaveError> {
         let Some(audio) = &mut self.audio else {
-            return Ok(());
+            return Ok(None);
         };
-        let output_changed = previous.output_device != next.output_device;
-        if output_changed {
-            audio.change_output(&next.output_device).map_err(|error| {
-                eprintln!("output device: {error:#}");
-                SaveError::OutputDevice
-            })?;
+        let output =
+            (previous.output_device != next.output_device).then_some(next.output_device.as_str());
+        let mut change = audio.prepare_device_change(output).map_err(|error| {
+            eprintln!("output device: {error:#}");
+            SaveError::OutputDevice
+        })?;
+        // Watching a screen can keep the output alive outside a voice channel.
+        // Saving a device preference must not start capture in that case.
+        if needs_microphone(self.state) && previous.input_device != next.input_device {
+            change
+                .prepare_input(
+                    connection.voice_sender().capture_sender(),
+                    &next.input_device,
+                )
+                .map_err(|error| {
+                    eprintln!("input device: {error:#}");
+                    SaveError::InputDevice
+                })?;
         }
-        if self.state.muted || previous.input_device == next.input_device {
-            return Ok(());
-        }
-
-        let result = audio.microphone(
-            connection.voice_sender().capture_sender(),
-            &next.input_device,
-            true,
-        );
-        if let Err(error) = result {
-            eprintln!("input device: {error:#}");
-            if output_changed && let Err(error) = audio.change_output(&previous.output_device) {
-                eprintln!("restore output device: {error:#}");
-                self.stop(connection);
-            }
-            return Err(SaveError::InputDevice);
-        }
-        Ok(())
+        Ok(Some(change))
     }
 
     pub(crate) fn apply(
@@ -400,7 +396,7 @@ impl WorkspaceVoice {
         settings: &Settings,
         focused_talk: bool,
     ) -> Option<String> {
-        let live = self.state.channel.is_some() && !self.state.muted && !self.state.deafened;
+        let live = needs_microphone(self.state) && !self.state.deafened;
         let transmit = if live && settings.push_to_talk {
             let down = self.talk_input.pressed(settings.talk_shortcut) || focused_talk;
             self.talk_gate
@@ -411,20 +407,27 @@ impl WorkspaceVoice {
             live
         };
         let audio = self.audio.as_mut()?;
-        let mut peers: Vec<_> = members
-            .iter()
-            .filter(|member| {
-                self.state.channel.is_some()
-                    && member.presence.voice_route().channel() == self.state.channel
-            })
-            .map(|member| member.address.id.to_string())
-            .filter(|peer| peer != own_id)
-            .collect();
-        peers.sort_unstable();
-        peers.dedup();
-        if self.voice_peers.as_ref() != Some(&peers) {
-            audio.retain_voice_peers(&peers);
-            self.voice_peers = Some(peers);
+        // Compare the ordered binary IDs first. No formatting, sorting or
+        // temporary peer list is needed on ticks with an unchanged roster.
+        let peers = members.iter().filter_map(|member| {
+            (self.state.channel.is_some()
+                && member.presence.voice_route().channel() == self.state.channel)
+                .then_some(member.address.id)
+        });
+        if self
+            .voice_peers
+            .as_ref()
+            .is_none_or(|previous| !previous.iter().copied().eq(peers.clone()))
+        {
+            let current = self.voice_peers.get_or_insert_with(Vec::new);
+            current.clear();
+            current.extend(peers);
+            let remote: Vec<_> = current
+                .iter()
+                .map(ToString::to_string)
+                .filter(|peer| peer != own_id)
+                .collect();
+            audio.retain_voice_peers(&remote);
         }
         let feedback =
             voice::update_output(audio, transmit, self.state.deafened, processing(settings));
@@ -435,7 +438,7 @@ impl WorkspaceVoice {
         audio.recover_devices(
             connection.voice_sender().capture_sender(),
             &settings.input_device,
-            self.state.channel.is_some() && !self.state.muted,
+            needs_microphone(self.state),
         );
         feedback.error
     }
@@ -474,9 +477,13 @@ impl WorkspaceVoice {
     }
 }
 
+fn needs_microphone(state: VoiceState) -> bool {
+    state.channel.is_some() && !state.muted
+}
+
 fn can_transmit(state: VoiceState, push_to_talk: bool) -> bool {
     // Gate a newly opened device until the controller samples the talk key.
-    state.channel.is_some() && !state.muted && !state.deafened && !push_to_talk
+    needs_microphone(state) && !state.deafened && !push_to_talk
 }
 
 pub(super) fn processing(settings: &Settings) -> InputProcessing {
@@ -674,5 +681,32 @@ impl Controller {
             self.output
                 .send(RoomEvent::Status(Notice::SettingsSaveFailed));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn output_only_sessions_must_never_open_the_microphone() {
+    for (channel, muted, expected) in [
+        (None, false, false),
+        (None, true, false),
+        (Some(VoiceChannel::General), true, false),
+        (Some(VoiceChannel::General), false, true),
+    ] {
+        let state = VoiceState {
+            channel,
+            muted,
+            deafened: false,
+        };
+        assert_eq!(needs_microphone(state), expected);
+        assert_eq!(can_transmit(state, false), expected);
+        assert!(!can_transmit(state, true));
+        assert!(!can_transmit(
+            VoiceState {
+                deafened: true,
+                ..state
+            },
+            false
+        ));
     }
 }

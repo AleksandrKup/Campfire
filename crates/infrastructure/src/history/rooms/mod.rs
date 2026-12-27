@@ -34,7 +34,7 @@ use campfire_domain::chat::ChatMessage;
 use records::{RecordLine, read_record_line};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -148,31 +148,84 @@ impl<R: Reply> HistoryStorage<R> {
     #[cfg(feature = "test-support")]
     pub fn load(&self, room_id: &str) -> Result<Vec<HistoryRecord<R>>> {
         let mut messages = vec![];
-        self.visit(room_id, |record| messages.push(record))?;
+        // Persistence tests must only see rows actually committed to disk.
+        self.visit_snapshot(room_id, &[], |record| messages.push(record))?;
         Ok(messages)
     }
 
-    fn visit(&self, room_id: &str, mut consume: impl FnMut(HistoryRecord<R>)) -> Result<()> {
-        let path = self.room_path(room_id)?;
-        ensure_regular_or_missing(&path)?;
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
+    fn visit(&self, room_id: &str, consume: impl FnMut(HistoryRecord<R>)) -> Result<()> {
+        // Snapshot before opening the journal. A retry can append and dequeue
+        // a record at any point during a scan.
+        let queued = self.pending_room_messages(room_id);
+        self.visit_snapshot(room_id, &queued, consume)
+    }
+
+    fn visit_snapshot(
+        &self,
+        room_id: &str,
+        queued: &[Arc<HistoryRecord<R>>],
+        mut consume: impl FnMut(HistoryRecord<R>),
+    ) -> Result<()> {
+        // Only index the queued tail. A committed revision takes precedence
+        // over its earlier copy, including when a file was deleted.
+        let mut remaining: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for record in queued {
+            remaining
+                .entry(&record.message.author)
+                .or_default()
+                .insert(&record.message.id);
+        }
+        let mut take_queued = |message: &ChatMessage<R>| {
+            remaining
+                .get_mut(message.author.as_str())
+                .is_some_and(|ids| ids.remove(message.id.as_str()))
         };
-        let mut reader = BufReader::new(file);
-        loop {
-            match read_record_line(&mut reader, &mut |_| Ok(()), None)? {
-                RecordLine::End => break,
-                RecordLine::Bytes(bytes) => {
-                    if let Some(record) = decode_record(&bytes) {
-                        consume(record);
-                    }
+        if let Some(mut reader) = self.snapshot_reader(room_id, queued)? {
+            loop {
+                let bytes = match read_record_line(&mut reader, &mut |_| Ok(()), None)? {
+                    RecordLine::End => break,
+                    RecordLine::Bytes(bytes) => bytes,
+                    RecordLine::Oversized => continue,
+                };
+                let Some(record) = decode_record(&bytes) else {
+                    continue;
+                };
+                if !queued.is_empty() {
+                    take_queued(&record.message);
                 }
-                RecordLine::Oversized => {}
+                consume(record);
+            }
+        }
+        for record in queued {
+            if take_queued(&record.message) {
+                consume(record.as_ref().clone());
             }
         }
         Ok(())
+    }
+
+    fn snapshot_reader(
+        &self,
+        room: &str,
+        queued: &[Arc<HistoryRecord<R>>],
+    ) -> Result<Option<BufReader<File>>> {
+        match self.timeline_reader(room) {
+            Err(error) if !queued.is_empty() => {
+                eprintln!("history read while messages are pending: {error:#}");
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    fn timeline_reader(&self, room: &str) -> Result<Option<BufReader<File>>> {
+        let path = self.room_path(room)?;
+        ensure_regular_or_missing(&path)?;
+        match File::open(path) {
+            Ok(file) => Ok(Some(BufReader::new(file))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

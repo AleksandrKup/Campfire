@@ -158,6 +158,17 @@ pub(super) fn missed_calls<Workspace, Exporter>(
 }
 
 impl Panel {
+    pub(super) fn covers_contacts(&self) -> bool {
+        self.grid.is_fullscreen() || self.dialog_or_menu_open()
+    }
+
+    pub(super) fn dialog_or_menu_open(&self) -> bool {
+        self.selection.is_some()
+            || self.snapshot.incoming.is_some()
+            || self.missed_open
+            || self.tile_menu.is_some()
+    }
+
     pub(super) fn remove_stream_focus(&mut self, peer: &str) {
         self.grid
             .update(crate::calls::Message::StreamRemovedFromGrid(peer));

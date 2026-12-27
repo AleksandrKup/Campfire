@@ -12,26 +12,50 @@ pub(super) fn channel<Event: Send + 'static>(
     shutdown: watch::Receiver<bool>,
     mut prepare: impl FnMut(&mut Event) -> Option<Event> + Send + 'static,
 ) -> (mpsc::Sender<Event>, Receiver<Event>) {
+    dispatch(move |mut event, ready| {
+        let follow_up = prepare(&mut event);
+        deliver(ready, &shutdown, event);
+        if let Some(event) = follow_up {
+            deliver(ready, &shutdown, event);
+        }
+    })
+}
+
+pub(super) fn dispatch<Event: Send + 'static>(
+    mut handle: impl FnMut(Event, &SyncSender<Event>) + Send + 'static,
+) -> (mpsc::Sender<Event>, Receiver<Event>) {
     let (sender, mut pending) = mpsc::channel(PENDING_EVENTS);
     let (ready, receiver) = sync_channel(READY_EVENTS);
     thread::spawn(move || {
-        while let Some(mut event) = pending.blocking_recv() {
-            let follow_up = prepare(&mut event);
-            deliver(&ready, &shutdown, event);
-            if let Some(event) = follow_up {
-                deliver(&ready, &shutdown, event);
-            }
+        while let Some(event) = pending.blocking_recv() {
+            handle(event, &ready);
         }
     });
     (sender, receiver)
 }
 
-fn deliver<Event>(ready: &SyncSender<Event>, shutdown: &watch::Receiver<bool>, mut event: Event) {
+pub(super) fn deliver<Event>(
+    ready: &SyncSender<Event>,
+    shutdown: &watch::Receiver<bool>,
+    event: Event,
+) {
+    deliver_until(ready, event, || {
+        *shutdown.borrow() || shutdown.has_changed().is_err()
+    });
+}
+
+pub(super) fn deliver_until<Event>(
+    ready: &SyncSender<Event>,
+    mut event: Event,
+    stop: impl Fn() -> bool,
+) {
     loop {
         match ready.try_send(event) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => return,
             Err(TrySendError::Full(waiting)) => {
-                if *shutdown.borrow() {
+                // The owner can disappear without sending an explicit stop (e.g. a
+                // failed connection setup). Never strand a full queue in that case.
+                if stop() {
                     return;
                 }
                 event = waiting;
@@ -47,6 +71,22 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     pub(crate) fn applies_backpressure_and_can_shut_down_with_a_full_queue() {
+        let (owner, orphaned) = watch::channel(false);
+        let (full, buffered) = sync_channel(1);
+        full.send(1).unwrap();
+        let (finished, completion) = sync_channel(1);
+        let worker = thread::spawn(move || {
+            deliver(&full, &orphaned, 2);
+            let _ = finished.send(());
+        });
+        drop(owner);
+        completion
+            .recv_timeout(Duration::from_secs(2))
+            .expect("lost stop sender must release the blocked bridge");
+        worker.join().unwrap();
+        assert_eq!(buffered.recv().unwrap(), 1);
+        assert!(buffered.try_recv().is_err());
+
         let (stop, shutdown) = watch::channel(false);
         let (pending, ready) = channel(shutdown, |_| None);
         let deadline = Instant::now() + Duration::from_secs(5);

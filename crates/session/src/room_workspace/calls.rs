@@ -128,6 +128,24 @@ impl Controller {
                 Ok(())
             }
             Request::End => {
+                // End may follow a start, source change or monitor request
+                // before the UI has received its first snapshot. An ordinary
+                // room outlives the call, so release its media here.
+                if let Some(session) = self.room.as_mut()
+                    && let Some(room) = &session.room
+                {
+                    let identity = room.session_id;
+                    if let Some(event) = session.sharing.stop_for_call_end() {
+                        self.output.send(RoomEvent::ScreenShare {
+                            session: identity,
+                            event,
+                        });
+                    }
+                    self.apply_screen_share(
+                        identity,
+                        campfire_application::screen_share::Request::StopMonitoring,
+                    );
+                }
                 self.end_call();
                 return;
             }
@@ -747,7 +765,7 @@ impl Controller {
             .as_ref()
             .is_some_and(|session| session.private_call)
         {
-            self.room.take();
+            self.retire_room();
             self.send_management_snapshot();
             self.output.send(RoomEvent::Left);
         } else if self.voice_active() {

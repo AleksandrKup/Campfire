@@ -158,6 +158,8 @@ pub enum RoomEvent {
     },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
+    /// Change an existing record without adding it back to the recent tail.
+    MessageChanged(RoomMessage),
     Unread(crate::chat::unread::Room),
     Timeline {
         request: crate::chat::timeline::Request,
@@ -202,6 +204,8 @@ pub enum RoomEvent {
 }
 
 pub trait RoomWorkspace: crate::diagnostics::Workspace {
+    /// Non-blocking, across all rooms, including the ones already left.
+    fn history_write_state(&self) -> crate::history::HistoryWriteState;
     fn request_update(&mut self, request: crate::updates::Request) -> Result<(), QueueUnavailable>;
     /// Queue an open request. Completion is reported as a room event.
     fn open(&mut self, request: RoomRequest) -> Result<(), RoomError>;

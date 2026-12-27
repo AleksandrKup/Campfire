@@ -8,8 +8,9 @@ use super::protocol::{read_wire, write_wire};
 use super::start_automatically_approved_fixture as start;
 use super::*;
 
-fn text_command(text: impl Into<String>) -> Command {
+pub(super) fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        id: crate::identifiers::random_id(),
         channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,
@@ -113,7 +114,7 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
             .commands
             .blocking_send(Command::Download {
                 peer: host_id.clone(),
-                attachment: attachment.clone(),
+                request: attachment.clone().into(),
             })
             .unwrap();
         let Event::FileSaved { path, .. } = event_matching(
@@ -146,6 +147,130 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
     assert_eq!(records[0].message.attachments, message.attachments);
     assert_eq!(records[0].message.channel, TextChannel::Media);
     guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+pub(crate) fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in_order() {
+    use crate::voice_channels::VoiceChannel;
+    use std::sync::atomic::Ordering;
+    let root = crate::storage::test_fixture_root().join(format!("chat-control-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let (invitation, host_id) = super::admission_tests::ready(&host);
+    let guest = start(settings("guest"), "Guest".into(), Some(invitation), true);
+    let (_, guest_id) = super::admission_tests::ready(&guest);
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len()==2),
+    );
+    join_fixture_voice(&[&host, &guest]);
+    host.commands
+        .blocking_send(Command::Presence(Presence {
+            sharing: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.presence.sharing)),
+    );
+
+    // More than the legacy reserve, without filling a normal outbound queue.
+    const RECORDS: usize = 24;
+    host.edits_full.store(true, Ordering::Release);
+    for index in 0..RECORDS {
+        guest
+            .commands
+            .blocking_send(text_command(index.to_string()))
+            .unwrap();
+    }
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == (RECORDS - 1).to_string()),
+    );
+    guest
+        .commands
+        .blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: true,
+        })
+        .unwrap();
+    guest.audio.select_channel(Some(VoiceChannel::Games));
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if
+            members.iter().any(|member| member.address.id.to_string() == guest_id && member.presence.voice_channel == Some(VoiceChannel::Games)) &&
+            members.iter().any(|member| member.address.id.to_string() == host_id && member.presence.stream_viewers.iter().any(|peer| peer.to_string() == guest_id)))
+    });
+    guest
+        .commands
+        .blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: false,
+        })
+        .unwrap();
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if members.len() == 2 && members.iter().any(|member| member.address.id.to_string() == host_id && member.presence.stream_viewers.is_empty()))
+    });
+
+    // The control stream can overtake chat. Wait for authorization of all
+    // parsed messages, then close the peer while the archive is still gated.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while host.chat_backlog.accepted_count() < RECORDS {
+        assert!(std::time::Instant::now() < deadline, "Chat intake stalled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.commands
+        .blocking_send(text_command("from host"))
+        .unwrap();
+    let Event::Message(original) = event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "from host"),
+    ) else {
+        unreachable!()
+    };
+    // A published local edit was already applied by the session. It must
+    // reach the viewer without occupying another pending archive slot.
+    let change = crate::chat::revisions::new_message_change(
+        &original,
+        &host_id,
+        crate::chat::revisions::MessageOperation::Edit {
+            text: "edited".into(),
+        },
+    )
+    .unwrap();
+    host.commands
+        .blocking_send(Command::ChangeMessage(change))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::MessageChanged { author, .. } if author == &host_id),
+    );
+    guest.stop_and_wait().unwrap();
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if members.len() == 1)
+    });
+    assert_eq!(host.chat_backlog.accepted_count(), RECORDS + 1);
+    host.edits_full.store(false, Ordering::Release);
+    for index in 0..RECORDS {
+        let Event::Message(message) =
+            event_matching(&host, |event| matches!(event, Event::Message(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(message.text, index.to_string());
+        assert_eq!(message.author, guest_id);
+    }
+    let local = event_matching(&host, |event| matches!(event, Event::Message(_)));
+    assert!(
+        matches!(local, Event::Message(message) if message.author == host_id && message.text == "from host")
+    );
     host.stop_and_wait().unwrap();
 }
 
@@ -242,8 +367,8 @@ pub(crate) fn outgoing_media_continues_while_chat_history_write_and_room_events_
         audio[4..12].copy_from_slice(&1_u64.to_be_bytes());
         audio[12..20].copy_from_slice(&sequence.to_be_bytes());
         let audio = Bytes::from(audio);
-        host.screen.blocking_send(frame.clone()).unwrap();
-        host.system_audio.blocking_send(audio.clone()).unwrap();
+        host.screen.blocking_send(frame.clone().into()).unwrap();
+        host.send_screen_audio(audio.clone()).unwrap();
         let (publisher, received) = guest
             .screen_events
             .recv_timeout(Duration::from_millis(500))
@@ -354,7 +479,7 @@ pub(crate) fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_t
         .commands
         .blocking_send(Command::Download {
             peer: host_id,
-            attachment,
+            request: attachment.into(),
         })
         .unwrap();
     event_matching(&guest, |event| match event {
@@ -494,6 +619,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
     );
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: TextChannel::Games,
             text: "Game channel".into(),
             media: None,
@@ -519,6 +645,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
         .unwrap();
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: TextChannel::General,
             text: "Switched back".into(),
             media: None,
@@ -536,7 +663,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
         .commands
         .blocking_send(Command::Download {
             peer: host_id,
-            attachment: file.files().next().unwrap().clone(),
+            request: file.files().next().unwrap().clone().into(),
         })
         .unwrap();
     let Event::FileSaved { path, .. } =
@@ -548,6 +675,11 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
 }
 
 pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_deletion() {
+    check_last_deletion(false);
+    check_last_deletion(true);
+}
+
+fn check_last_deletion(save_in_progress: bool) {
     use crate::chat::revisions::MessageOperation;
     let root = crate::storage::test_fixture_root()
         .join(format!("message-changes-network-{}", random_id()));
@@ -630,9 +762,28 @@ pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edit
     let deletion =
         crate::chat::revisions::new_message_change(&original, &host_id, MessageOperation::Delete)
             .unwrap();
-    host.commands
-        .blocking_send(Command::ChangeMessage(deletion))
-        .unwrap();
+    if save_in_progress {
+        // The disk write completes only after the old room has stopped
+        // accepting new commands. An existing reservation can still publish.
+        let sender = host.commands.clone();
+        let slot = sender.clone().try_reserve_owned().unwrap();
+        let save = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !sender.is_closed() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            slot.send(Command::ChangeMessage(deletion));
+        });
+        host.stop_and_wait().unwrap();
+        save.join().unwrap();
+    } else {
+        host.commands
+            .blocking_send(Command::ChangeMessage(deletion))
+            .unwrap();
+        host.stop_and_wait().unwrap();
+    }
     let Event::MessageChanged { author, change } = event_matching(
         &guest,
         |event| matches!(event, Event::MessageChanged { author, change } if author == &host_id && matches!(change.operation, MessageOperation::Delete)),
@@ -642,9 +793,7 @@ pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edit
     change.apply_to(&author, &mut received).unwrap();
     assert!(received.is_deleted() && received.text.is_empty());
     guest.commands.blocking_send(Command::Stop).unwrap();
-    host.commands.blocking_send(Command::Stop).unwrap();
     guest.stop_and_wait().unwrap();
-    host.stop_and_wait().unwrap();
     drop(guest);
     drop(host);
     assert!(root.starts_with(crate::storage::test_fixture_root()));
@@ -1032,6 +1181,7 @@ pub(crate) fn sticker_reaches_a_second_peer_without_installing_the_pack() {
     let fallback = crate::chat::media::legacy_fallback(&sticker);
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: String::new(),
             media: Some(sticker.clone()),
@@ -1144,6 +1294,7 @@ pub(crate) fn a_reply_keeps_the_original_author_and_message_id_across_local_peer
     guest
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Ответ".into(),
             media: None,
@@ -1228,6 +1379,7 @@ pub(crate) async fn discarded_link_does_not_emit_room_events() {
     write_wire(
         &mut send_stream,
         &RoomMessage::SecureHello {
+            chat_stream: false,
             admission_delegations: Vec::new(),
             access_decisions: Vec::new(),
             invitation: Box::new(invite),
@@ -1721,6 +1873,7 @@ pub(crate) fn a_shared_udp_port_does_not_accept_an_invitation_for_a_different_ro
             write_wire(
                 &mut sending,
                 &RoomMessage::SecureHello {
+                    chat_stream: false,
                     admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(old_invitation),

@@ -80,6 +80,23 @@ pub struct AudioApplicationId {
     pub index: usize,
 }
 
+/// Applied in request order by the owner of the monitored stream. The UI can
+/// issue another click or save a slider edit before receiving a new snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MuteChange {
+    Keep,
+    Toggle,
+}
+
+impl MuteChange {
+    pub fn apply(self, muted: bool) -> bool {
+        match self {
+            Self::Keep => muted,
+            Self::Toggle => !muted,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     Start(StartRequest),
@@ -89,6 +106,8 @@ pub enum Request {
         enabled: bool,
     },
     StopMonitoring,
+    /// Window visibility only. Does not change the saved monitoring preference.
+    LocalPreviewVisible(bool),
     PreviewVolume {
         peer: String,
         volume: u16,
@@ -96,7 +115,7 @@ pub enum Request {
     SetVolume {
         peer: String,
         volume: u16,
-        muted: bool,
+        mute: MuteChange,
     },
 }
 
@@ -237,6 +256,7 @@ pub enum Readiness<Error> {
 pub struct PendingShare<Preparation> {
     preparation: Preparation,
     deadline: Instant,
+    prepared: bool,
 }
 
 impl<Preparation: CapturePreparation> PendingShare<Preparation> {
@@ -244,15 +264,33 @@ impl<Preparation: CapturePreparation> PendingShare<Preparation> {
         Self {
             preparation,
             deadline,
+            prepared: false,
         }
     }
 
     pub fn poll(&mut self, now: Instant) -> Readiness<Preparation::Error> {
-        match self.preparation.ready() {
-            Ok(true) => Readiness::Ready,
-            Ok(false) if now < self.deadline => Readiness::Waiting,
-            Ok(false) => Readiness::TimedOut,
-            Err(error) => Readiness::Failed(error),
+        self.poll_for_activation(now, true)
+    }
+
+    /// Readiness can consume a one-shot notification. Retain the prepared
+    /// frame while the previous broadcast is being removed from the room.
+    pub fn poll_for_activation(
+        &mut self,
+        now: Instant,
+        can_activate: bool,
+    ) -> Readiness<Preparation::Error> {
+        if !self.prepared {
+            match self.preparation.ready() {
+                Ok(ready) => self.prepared = ready,
+                Err(error) => return Readiness::Failed(error),
+            }
+        }
+        if self.prepared && can_activate {
+            Readiness::Ready
+        } else if now < self.deadline {
+            Readiness::Waiting
+        } else {
+            Readiness::TimedOut
         }
     }
 
@@ -285,6 +323,15 @@ mod tests {
         assert!(matches!(waiting.poll(deadline), Readiness::TimedOut));
         let mut ready = PendingShare::new(Capture(Ok(true)), deadline);
         assert!(matches!(ready.poll(deadline), Readiness::Ready));
+        let mut deferred = PendingShare::new(Capture(Ok(true)), deadline);
+        assert!(matches!(
+            deferred.poll_for_activation(now, false),
+            Readiness::Waiting
+        ));
+        assert!(matches!(
+            deferred.poll_for_activation(deadline, false),
+            Readiness::TimedOut
+        ));
         let mut failed = PendingShare::new(Capture(Err("worker exited")), deadline);
         assert!(matches!(
             failed.poll(deadline),
