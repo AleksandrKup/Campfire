@@ -28,6 +28,7 @@ struct FixtureConfig {
     viewers: usize,
     duration_seconds: u64,
     maximum_video_mbps: u32,
+    minimum_video_mbps: u32,
     link: LinkProfile,
 }
 
@@ -37,6 +38,7 @@ impl Default for FixtureConfig {
             viewers: 2,
             duration_seconds: 10,
             maximum_video_mbps: 5,
+            minimum_video_mbps: 0,
             link: LinkProfile::default(),
         }
     }
@@ -52,8 +54,8 @@ impl FixtureConfig {
             Err(error) => return Err(error.into()),
         };
         ensure!(
-            (1..=4).contains(&config.viewers),
-            "Fixture accepts one to four viewers"
+            (1..=16).contains(&config.viewers),
+            "Fixture accepts one to sixteen viewers"
         );
         ensure!(
             (1..=30).contains(&config.duration_seconds),
@@ -62,6 +64,10 @@ impl FixtureConfig {
         ensure!(
             (1..=100).contains(&config.maximum_video_mbps),
             "Invalid maximum_video_mbps"
+        );
+        ensure!(
+            config.minimum_video_mbps <= config.maximum_video_mbps,
+            "The simulated minimum exceeds the manual bitrate"
         );
         config.link.validate()?;
         Ok(config)
@@ -260,7 +266,7 @@ async fn send_video(
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let fixed_bitrate = u64::from(config.maximum_video_mbps) * 1_000_000 / config.viewers as u64;
     let mut adaptive = AdaptiveBitrate::new(
-        0,
+        config.minimum_video_mbps,
         (!matches!(scenario, Scenario::AutomaticVideo)).then_some(config.maximum_video_mbps),
         Instant::now(),
         pressure.feedback(),
