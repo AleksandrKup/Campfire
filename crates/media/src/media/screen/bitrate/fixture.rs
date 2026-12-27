@@ -33,6 +33,7 @@ struct FixtureConfig {
     maximum_video_mbps: u32,
     minimum_video_mbps: u32,
     screen_audio: bool,
+    system_socket_defaults: bool,
     link: LinkProfile,
 }
 
@@ -44,6 +45,7 @@ impl Default for FixtureConfig {
             maximum_video_mbps: 5,
             minimum_video_mbps: 0,
             screen_audio: false,
+            system_socket_defaults: false,
             link: LinkProfile::default(),
         }
     }
@@ -122,6 +124,8 @@ struct QuicReport {
 struct ScenarioReport {
     scenario: Scenario,
     link: LinkMetrics,
+    socket_receive_bytes: usize,
+    socket_send_bytes: usize,
     delay_samples: u64,
     loss_samples: u64,
     blocked_video_writes: u64,
@@ -213,8 +217,9 @@ impl Viewer {
         sender: &Endpoint,
         video: &broadcast::Sender<Bytes>,
         pressure: Arc<VideoSendPressure>,
+        system_socket_defaults: bool,
     ) -> Result<Self> {
-        let node = bind_loopback(PROTOCOL, None).await?;
+        let node = bind_loopback(PROTOCOL, None, system_socket_defaults).await?;
         let endpoint = node.endpoint;
         let accepting = async {
             let incoming = endpoint.accept().await.context("Fixture viewer closed")?;
@@ -439,14 +444,22 @@ async fn send_video(
 }
 
 async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<ScenarioReport> {
-    let node = bind_loopback(PROTOCOL, Some(config.link)).await?;
+    let node = bind_loopback(PROTOCOL, Some(config.link), config.system_socket_defaults).await?;
     let publisher = node.endpoint;
     let uplink = node.uplink.context("Missing simulated uplink")?;
     let pressure = Arc::new(VideoSendPressure::default());
     let (video, _) = broadcast::channel(16);
     let mut viewers = Vec::with_capacity(config.viewers);
     for _ in 0..config.viewers {
-        viewers.push(Viewer::connect(&publisher, &video, pressure.clone()).await?);
+        viewers.push(
+            Viewer::connect(
+                &publisher,
+                &video,
+                pressure.clone(),
+                config.system_socket_defaults,
+            )
+            .await?,
+        );
     }
     pressure.set_audience(viewers.len(), false);
     let before_load: Vec<_> = viewers.iter().map(Viewer::quic_report).collect();
@@ -498,6 +511,8 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
     Ok(ScenarioReport {
         scenario,
         link,
+        socket_receive_bytes: node.receive_buffer_bytes,
+        socket_send_bytes: node.send_buffer_bytes,
         delay_samples: feedback.delay_samples,
         loss_samples: feedback.loss_samples,
         blocked_video_writes: feedback.blocked_writes,
