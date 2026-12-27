@@ -218,6 +218,25 @@ pub(crate) fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in
         matches!(event, Event::Members(members) if members.len() == 2 && members.iter().any(|member| member.address.id.to_string() == host_id && member.presence.stream_viewers.is_empty()))
     });
 
+    // The control stream can overtake chat. Wait for authorization of all
+    // parsed messages, then close the peer while the archive is still gated.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while host.chat_backlog.accepted_count() < RECORDS {
+        assert!(std::time::Instant::now() < deadline, "Chat intake stalled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.commands
+        .blocking_send(text_command("from host"))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == "from host"),
+    );
+    guest.stop_and_wait().unwrap();
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if members.len() == 1)
+    });
     host.edits_full.store(false, Ordering::Release);
     for index in 0..RECORDS {
         let Event::Message(message) =
@@ -228,7 +247,10 @@ pub(crate) fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in
         assert_eq!(message.text, index.to_string());
         assert_eq!(message.author, guest_id);
     }
-    guest.stop_and_wait().unwrap();
+    let local = event_matching(&host, |event| matches!(event, Event::Message(_)));
+    assert!(
+        matches!(local, Event::Message(message) if message.author == host_id && message.text == "from host")
+    );
     host.stop_and_wait().unwrap();
 }
 

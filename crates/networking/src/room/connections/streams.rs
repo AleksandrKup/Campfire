@@ -27,23 +27,27 @@ pub(in crate::room) struct ChatIntake {
 }
 
 impl ChatIntake {
-    fn blocked(&self) -> bool {
-        self.edits_full.load(Ordering::Acquire)
-            || self
-                .history
-                .as_ref()
-                .is_some_and(|history| history.write_state() == HistoryWriteState::Full)
+    pub(in crate::room) fn blocked(&self) -> bool {
+        self.edits_full.load(Ordering::Acquire) || self.history_full()
     }
 
-    // Reserve room in the archive queue before reaching the actor. A remote
-    // backlog must not block that actor on a disk write. Leave space for a
-    // local message and its completion events.
-    async fn reserve(&self) -> Result<mpsc::OwnedPermit<crate::room::Event>> {
+    fn history_full(&self) -> bool {
+        self.history
+            .as_ref()
+            .is_some_and(|history| history.write_state() == HistoryWriteState::Full)
+    }
+
+    // Reserve actual archive capacity before reaching the actor. The room
+    // owns the storage delay after validation, not the peer's connection.
+    // Leave space for a local message and its completion events.
+    pub(in crate::room) async fn reserve(&self) -> Result<mpsc::OwnedPermit<crate::room::Event>> {
         loop {
             if self.destination.is_closed() {
                 anyhow::bail!("room closed");
             }
-            if !self.blocked()
+            // The retry backlog belongs to the whole profile. Reopening or
+            // changing rooms must not create new space on a still-full disk.
+            if !self.history_full()
                 && self.destination.capacity() > 8
                 && let Ok(permit) = self.destination.clone().try_reserve_owned()
             {

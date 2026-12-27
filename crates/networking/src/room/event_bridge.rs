@@ -76,6 +76,11 @@ impl ChatBacklog {
         self.0.load(Ordering::Acquire) != 0
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn accepted_count(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+
     fn queued(&self, event: &Event) {
         if event.is_chat_record() {
             self.0.fetch_add(1, Ordering::Release);
@@ -99,22 +104,88 @@ impl Event {
     }
 }
 
+type ReservedRecord = (mpsc::OwnedPermit<Event>, Event);
+
+/// All approved local and incoming records use one order. A deferred record
+/// holds its actual writer slot, so waiting never adds to the archive capacity.
+/// The forwarding task is only created if a write has to wait for storage.
+pub(super) struct OrderedArchive {
+    writer: ChatSender,
+    intake: super::connections::ChatIntake,
+    deferred: Option<DeferredWrites>,
+}
+
+struct DeferredWrites {
+    records: mpsc::Sender<ReservedRecord>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl DeferredWrites {
+    fn start(intake: super::connections::ChatIntake) -> Self {
+        let (records, mut pending) =
+            mpsc::channel::<ReservedRecord>(intake.destination.max_capacity());
+        let worker = tokio::spawn(async move {
+            while let Some((permit, event)) = pending.recv().await {
+                // A local shutdown hands already approved events to the same
+                // writer that drains the rest of the archive on room changes.
+                while !pending.is_closed() && !*intake.shutdown.borrow() && intake.blocked() {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                permit.send(event);
+            }
+        });
+        Self { records, worker }
+    }
+}
+
+impl OrderedArchive {
+    pub(super) fn commit(&mut self, permit: mpsc::OwnedPermit<Event>, event: Event) {
+        if self.deferred.is_none() && !self.intake.blocked() {
+            self.writer.commit(permit, event);
+            return;
+        }
+        let deferred = self
+            .deferred
+            .get_or_insert_with(|| DeferredWrites::start(self.intake.clone()));
+        self.writer.backlog.queued(&event);
+        // Full is impossible: each occupied slot also holds a writer permit.
+        if let Err(error) = deferred.records.try_send((permit, event)) {
+            let (permit, event) = error.into_inner();
+            permit.send(event);
+        }
+    }
+
+    pub(super) async fn send(&mut self, event: Event) {
+        if let Ok(permit) = self.writer.destination.clone().reserve_owned().await {
+            self.commit(permit, event);
+        }
+    }
+
+    pub(super) async fn finish(self) {
+        if let Some(deferred) = self.deferred {
+            drop(deferred.records);
+            let _ = deferred.worker.await;
+        }
+    }
+}
+
 pub(super) struct ChatSender {
     pub(super) destination: mpsc::Sender<Event>,
     pub(super) backlog: ChatBacklog,
 }
 
 impl ChatSender {
-    pub(super) fn commit(&self, permit: mpsc::OwnedPermit<Event>, event: Event) {
-        self.backlog.queued(&event);
-        permit.send(event);
+    pub(super) fn ordered(self, intake: super::connections::ChatIntake) -> OrderedArchive {
+        OrderedArchive {
+            writer: self,
+            intake,
+            deferred: None,
+        }
     }
 
-    pub(super) async fn send(&self, event: Event) {
-        if let Ok(permit) = self.destination.reserve().await {
-            self.backlog.queued(&event);
-            permit.send(event);
-        }
+    fn commit(&self, permit: mpsc::OwnedPermit<Event>, event: Event) {
+        self.backlog.queued(&event);
+        permit.send(event);
     }
 }
 
@@ -393,5 +464,58 @@ pub(crate) mod tests {
         chat.backlog.delivered(&last);
         assert!(!chat.backlog.pending());
         assert_eq!(history.load(&room_id).unwrap().len(), 2);
+        full_profile_stops_new_rooms_until_retry(&room_id, next);
+    }
+
+    fn full_profile_stops_new_rooms_until_retry(room_id: &str, mut message: ChatMessage) {
+        use campfire_application::history::{HistoryWriteState, RoomHistory};
+        let blocked =
+            crate::storage::test_fixture_root().join(format!("unwritable-{}", random_id()));
+        // A regular file in place of the archive directory simulates failed
+        // writes without changing permissions or filling the real drive.
+        std::fs::write(&blocked, []).unwrap();
+        let storage = new_storage(blocked.clone());
+        for index in 0..128 {
+            message.id = format!("pending-{index}");
+            assert!(storage.queue_message(room_id, &message, index).is_none());
+        }
+        assert_eq!(storage.write_state(), HistoryWriteState::Full);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let open_room = || {
+                let (destination, receiver) = mpsc::channel(128);
+                let (_, shutdown) = watch::channel(false);
+                (
+                    super::super::connections::ChatIntake {
+                        history: Some(Arc::new(storage.clone())),
+                        destination,
+                        shutdown,
+                        edits_full: Arc::default(),
+                    },
+                    receiver,
+                )
+            };
+            for _ in 0..2 {
+                let (intake, _room) = open_room();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(75), intake.reserve())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(intake.destination.capacity(), 128);
+            }
+            std::fs::rename(&blocked, blocked.with_extension("marker")).unwrap();
+            std::fs::create_dir(&blocked).unwrap();
+            assert!(storage.flush_pending_messages());
+            let (intake, _room) = open_room();
+            let _slot = tokio::time::timeout(Duration::from_secs(2), intake.reserve())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(storage.load(room_id).unwrap().len(), 128);
+        });
     }
 }

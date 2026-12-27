@@ -334,6 +334,7 @@ pub(super) async fn run_room_service(
         edits_full,
         shutdown: shutdown.clone(),
     };
+    let mut chat_events = chat_events.ordered(intake.clone());
     let mut chat_senders = BTreeMap::<String, mpsc::Sender<RoomMessage>>::new();
     let mut creator_roster_pending = false;
     let mut last_sent_roster: Option<Vec<iroh::EndpointAddr>> = None;
@@ -887,11 +888,8 @@ pub(super) async fn run_room_service(
                 Some(Command::InspectFixtureConnections(reply)) => {
                     let _ = reply.send(super::fixture_activity::FixtureSnapshot {
                         runtime_id: tokio::runtime::Handle::current().id(),
-                        phase: format!("members={}, approvals={}, outgoing={:?}{}",
-                            peers.len() + 1, pending_admissions.len(), connecting.fixture_phases(),
-                            if peers.values().any(|(_, link, _)| link.close_reason().is_some()) {
-                                ", closing"
-                            } else { "" }),
+                        phase: format!("members={}, approvals={}, outgoing={:?}",
+                            peers.len() + 1, pending_admissions.len(), connecting.fixture_phases()),
                         socket: super::fixture_activity::SocketActivity::read(&endpoint),
                         incoming: fixture_incoming,
                         last_incoming:fixture_last_incoming.clone(),
@@ -1474,6 +1472,7 @@ pub(super) async fn run_room_service(
         worker.abort();
     }
     let _ = tokio::join!(outgoing_voice, outgoing_screen_audio, outgoing_screen_video);
+    chat_events.finish().await;
     if let Some(mapping) = router_mapping.as_mut() {
         mapping.request_stop();
     }

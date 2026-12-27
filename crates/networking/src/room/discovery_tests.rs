@@ -774,22 +774,17 @@ fn legacy_chat_roundtrip(
     });
     if let Some(connection) = close {
         connection.close(0u32.into(), b"room closed");
-        // Observe the close at the receiver before lifting backpressure.
-        // Waiting for Members here would wait for the drain itself.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let phase = fixture_snapshot(host, Duration::from_millis(500))
-                .map_err(anyhow::Error::msg)?
-                .phase;
-            if phase.ends_with(", closing") {
-                break;
-            }
-            ensure!(
-                std::time::Instant::now() < deadline,
-                "Expected peer close: {phase}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    }
+    // A disconnected peer must disappear before storage recovers. Keep the
+    // backlog gated past the connection's 500 ms drain deadline. No traffic
+    // or other participant is needed to wake delivery when it becomes ready.
+    super::tests::event_matching(host, |event| {
+        assert!(!matches!(event, Event::Message(message) if message.author == guest_id));
+        matches!(event, Event::Members(members) if members.len() == 1)
+    });
+    ensure!(host.chat_backlog.pending());
+    if close.is_some() {
+        std::thread::sleep(Duration::from_millis(600));
     }
     host.edits_full.store(false, Ordering::Release);
     for expected in ["old wire", "tail 0", "tail 1", "tail 2", "tail 3"] {
@@ -799,7 +794,6 @@ fn legacy_chat_roundtrip(
         );
         ensure!(matches!(event, Event::Message(message) if message.text == expected));
     }
-    members(host, 1);
     Ok(())
 }
 
