@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargo_lock_sha256": "f863e34a7712eb7b220f88aef59f92c0e4a174748c6f6439f812bbff50b1bc68",
+  "cargo_lock_sha256": "232eff458ad97ee78a1202a2f7b4626664bec27d430fe498465d1cdf9e8312ae",
   "scope": "Campfire and resolved Windows default-feature dependencies including build and dev tools, registry packages, pinned local vendors and embedded models",
   "packages": [
     {
@@ -1109,7 +1109,7 @@
     },
     {
       "name": "campfire",
-      "version": "0.2.25",
+      "version": "0.2.26",
       "license_expression": "Apache-2.0",
       "declared_authors": [],
       "notices": [
