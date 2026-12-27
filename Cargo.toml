@@ -70,6 +70,8 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+cryoglyph = { path = "vendor/cryoglyph" }
 sonora = { path = "vendor/sonora" }
 sonora-ns = { path = "vendor/sonora-ns" }
 noq-udp = { path = "vendor/noq-udp" }

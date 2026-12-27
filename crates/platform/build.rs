@@ -6,9 +6,11 @@ fn main() {
     }
 
     // The Windows library test executable also calls the Common Controls APIs.
-    let manifest =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build_support/windows.manifest");
-    println!("cargo:rerun-if-changed={}", manifest.display());
+    let relative = Path::new("../../build_support/windows.manifest");
+    let manifest = env::current_dir()
+        .expect("Missing Cargo package directory")
+        .join(relative);
+    println!("cargo:rerun-if-changed={}", relative.display());
     println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
 }
