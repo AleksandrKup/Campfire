@@ -19,8 +19,9 @@ use tokio::{io::ReadBuf, net::UdpSocket};
 
 mod queue;
 
+pub use campfire_domain::voice_channels::{VoiceChannel, VoicePacketRoute, VoiceRoute};
 pub use queue::ShapedUplink;
-pub use queue::{LinkMetrics, LinkProfile};
+pub use queue::{LinkMetrics, LinkProfile, queue_drop_reasons_are_distinct};
 
 const TRANSPORT_ID: u64 = 0x43414d50;
 

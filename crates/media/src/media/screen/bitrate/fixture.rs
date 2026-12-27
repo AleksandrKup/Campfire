@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use campfire_audio::ScreenAudioInput;
 use campfire_audio::voice_codec::{FRAME_DURATION, FRAME_SAMPLES, VoiceEncoder, VoiceHeader};
-use campfire_networking::udp_fixture::{LinkMetrics, LinkProfile, bind_loopback};
+use campfire_audio::voice_wire::{ROUTED_VOICE_HEADER_BYTES, encode_route, parse_route};
+use campfire_networking::udp_fixture::{
+    LinkMetrics, LinkProfile, VoiceChannel, VoicePacketRoute, VoiceRoute, bind_loopback,
+};
 use campfire_networking::video_wire::{self, VideoSendPressure};
 use iroh::{Endpoint, endpoint::Connection};
 use serde::{Deserialize, Serialize};
@@ -204,10 +207,32 @@ fn audio_summary(
     }
 }
 
+fn viewer_route(index: usize) -> VoicePacketRoute {
+    let channel = Some(VoiceChannel::General);
+    let publisher = VoiceRoute::from_presence(true, channel, 1);
+    let viewer = VoiceRoute::from_presence(true, channel, index as u64 + 2);
+    VoicePacketRoute::between(publisher, viewer).expect("fixture peers share a voice channel")
+}
+
+fn route_voice(packet: &[u8], route: VoicePacketRoute) -> Bytes {
+    let mut bytes = Vec::with_capacity(ROUTED_VOICE_HEADER_BYTES + packet.len());
+    bytes.extend_from_slice(&encode_route(route));
+    bytes.extend_from_slice(packet);
+    bytes.into()
+}
+
+fn received_voice(packet: &[u8], expected: VoicePacketRoute) -> Option<VoiceHeader> {
+    if parse_route(packet)? != expected {
+        return None;
+    }
+    VoiceHeader::parse(&packet[ROUTED_VOICE_HEADER_BYTES..])
+}
+
 struct Viewer {
     endpoint: Endpoint,
     sending: Connection,
     receiving: Connection,
+    route: VoicePacketRoute,
     audio: JoinHandle<AudioTimes<(usize, Instant)>>,
     video: JoinHandle<Vec<Instant>>,
 }
@@ -215,6 +240,7 @@ struct Viewer {
 impl Viewer {
     async fn connect(
         sender: &Endpoint,
+        route: VoicePacketRoute,
         video: &broadcast::Sender<Bytes>,
         pressure: Arc<VideoSendPressure>,
         system_socket_defaults: bool,
@@ -250,7 +276,7 @@ impl Viewer {
                 };
                 while let Ok(packet) = receiving.read_datagram().await {
                     let arrival = Instant::now();
-                    if let Some(header) = VoiceHeader::parse(&packet) {
+                    if let Some(header) = received_voice(&packet, route) {
                         arrivals.voice.push((header.sequence as usize, arrival));
                     } else if ScreenAudioInput::is_packet(&packet)
                         && packet[4..12] == SCREEN_AUDIO_SESSION.to_be_bytes()
@@ -266,6 +292,7 @@ impl Viewer {
             endpoint,
             sending,
             receiving,
+            route,
             audio,
             video,
         })
@@ -345,7 +372,9 @@ async fn send_voice(viewers: &[Viewer], duration_seconds: u64) -> Result<Vec<Ins
         )?;
         sent_at.push(Instant::now());
         for viewer in viewers {
-            viewer.sending.send_datagram(packet.clone())?;
+            viewer
+                .sending
+                .send_datagram(route_voice(&packet, viewer.route))?;
         }
     }
     Ok(sent_at)
@@ -450,10 +479,11 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
     let pressure = Arc::new(VideoSendPressure::default());
     let (video, _) = broadcast::channel(16);
     let mut viewers = Vec::with_capacity(config.viewers);
-    for _ in 0..config.viewers {
+    for index in 0..config.viewers {
         viewers.push(
             Viewer::connect(
                 &publisher,
+                viewer_route(index),
                 &video,
                 pressure.clone(),
                 config.system_socket_defaults,
@@ -560,9 +590,28 @@ pub fn screen_audio_is_opt_in_and_the_template_matches_the_receiver() {
     assert!(ScreenAudioInput::is_packet(&packet));
     assert_eq!(packet.len(), 980);
     assert_eq!(&packet[4..12], &SCREEN_AUDIO_SESSION.to_be_bytes());
+
+    let voice = VoiceEncoder::new()
+        .unwrap()
+        .encode(
+            VoiceHeader {
+                session: 1,
+                sequence: 17,
+            },
+            &[0; FRAME_SAMPLES],
+        )
+        .unwrap();
+    let route = viewer_route(0);
+    let routed = route_voice(&voice, route);
+    assert_eq!(routed.len(), voice.len() + ROUTED_VOICE_HEADER_BYTES);
+    assert_eq!(received_voice(&routed, route).unwrap().sequence, 17);
+    assert!(received_voice(&routed, viewer_route(1)).is_none());
+    assert!(received_voice(&voice, route).is_none());
+    assert!(received_voice(&packet, route).is_none());
 }
 
 pub fn gaps_use_arrival_order_and_missing_audio_includes_the_ends() {
+    campfire_networking::udp_fixture::queue_drop_reasons_are_distinct();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let sent: Vec<_> = (0..7).map(|i| at(i * 5)).collect();

@@ -8,7 +8,10 @@ use std::{
 };
 use tokio::{net::UdpSocket, sync::Notify, task::JoinHandle, time::Instant};
 
-const MAX_PENDING_DATAGRAMS: usize = 1024;
+// This also counts datagrams in flight after serialization. At 300 Mbit/s,
+// 156 ms holds 4,875 datagrams of 1,200 bytes. Leave room for smaller audio
+// packets as well. The BTreeMap only allocates entries on demand.
+const MAX_PENDING_DATAGRAMS: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -61,8 +64,25 @@ pub struct LinkMetrics {
     pub forwarded_bytes: u64,
     pub dropped_by_profile: u64,
     pub dropped_by_queue: u64,
+    pub dropped_by_queue_delay: u64,
+    pub dropped_by_fixture_capacity: u64,
     pub reordered_datagrams: u64,
     pub send_errors: u64,
+}
+
+impl LinkMetrics {
+    fn reject_overflow(&mut self, delay: Duration, budget: Duration, pending: usize) -> bool {
+        // Attribute a drop to the fixture only if the modeled queue had room.
+        if delay > budget {
+            self.dropped_by_queue_delay += 1;
+        } else if pending >= MAX_PENDING_DATAGRAMS {
+            self.dropped_by_fixture_capacity += 1;
+        } else {
+            return false;
+        }
+        self.dropped_by_queue += 1;
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -116,10 +136,12 @@ impl ShapedUplink {
         let bits_per_second = f64::from(profile.uplink_mbps) * 1_000_000.0;
         let transmission = Duration::from_secs_f64(bytes.len() as f64 * 8.0 / bits_per_second);
         let transmitted_at = queue.next_transmission.max(now) + transmission;
-        if transmitted_at - now > Duration::from_millis(profile.queue_ms)
-            || queue.pending.len() == MAX_PENDING_DATAGRAMS
-        {
-            queue.metrics.dropped_by_queue += 1;
+        let pending = queue.pending.len();
+        if queue.metrics.reject_overflow(
+            transmitted_at - now,
+            Duration::from_millis(profile.queue_ms),
+            pending,
+        ) {
             return;
         }
         queue.next_transmission = transmitted_at;
@@ -161,6 +183,19 @@ impl Drop for ShapedUplink {
     fn drop(&mut self) {
         self.delivery.abort();
     }
+}
+
+pub fn queue_drop_reasons_are_distinct() {
+    let mut metrics = LinkMetrics::default();
+    let budget = Duration::from_millis(150);
+    let late = budget + Duration::from_nanos(1);
+    assert!(!metrics.reject_overflow(budget, budget, MAX_PENDING_DATAGRAMS - 1));
+    assert!(metrics.reject_overflow(late, budget, 0));
+    assert!(metrics.reject_overflow(late, budget, MAX_PENDING_DATAGRAMS));
+    assert!(metrics.reject_overflow(budget, budget, MAX_PENDING_DATAGRAMS));
+    assert_eq!(metrics.dropped_by_queue_delay, 2);
+    assert_eq!(metrics.dropped_by_fixture_capacity, 1);
+    assert_eq!(metrics.dropped_by_queue, 3);
 }
 
 async fn deliver(socket: Arc<UdpSocket>, queue: Arc<Mutex<Queue>>, changed: Arc<Notify>) {
