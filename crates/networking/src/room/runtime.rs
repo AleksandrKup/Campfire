@@ -625,6 +625,8 @@ pub(super) async fn run_room_service(
                         let _ = events.send(Event::Status(Notice::InvalidRevision)).await;
                         continue;
                     }
+                    // Local revisions are applied before publication. Echoing one
+                    // into a stalled archive would consume a slot for no work.
                     recent_messages.apply_change(&own_id, &change);
                     if matches!(change.operation, crate::chat::revisions::MessageOperation::Delete) {
                         file_transfers.revoke_message(&change.message_id);
@@ -634,7 +636,6 @@ pub(super) async fn run_room_service(
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Revision))).await;
                         }
                     }
-                    chat_events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
                 }
                 Some(Command::Reaction(change)) => {
                     if !change.is_valid(crate::chat::reactions::valid_reaction_author) {

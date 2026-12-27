@@ -113,6 +113,9 @@ fn exit_preserves_queued_history_until_recovered_or_explicitly_discarded() {
     assert!(!Checking.may_finish_changes(true, Writing));
     assert!(!Checking.may_finish_changes(true, Idle));
     assert!(Checking.may_finish_changes(true, Retrying));
+    assert!(Checking.may_finish_changes(true, Full));
+    assert!(Confirmed.may_finish_changes(true, Full));
+    assert!(!AwaitingHistory.may_finish_changes(true, Idle));
     assert!(Confirmed.may_finish_changes(true, Writing));
     assert_eq!(Checking.after_history_check(Idle), Confirmed);
     assert_eq!(Checking.after_history_check(Writing), Checking);
@@ -175,14 +178,17 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.startup_changing
             && !self.library_pending
             && !self.geometry_pending
-            && !self.sending
-            && !self.reactions.is_busy()
-            && !self.files.is_sending()
             && !self.call_panel.layout_pending
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
             let history = self.workspace.history_write_state();
-            if !request.may_finish_changes(self.chat_actions.is_busy(), history) {
+            // All four acknowledgements may wait on the same stalled archive.
+            // Keep waiting on a healthy writer, but let the user decide on errors.
+            let pending_chat = self.sending
+                || self.reactions.is_busy()
+                || self.files.is_sending()
+                || self.chat_actions.is_busy();
+            if !request.may_finish_changes(pending_chat, history) {
                 return Task::none();
             }
             match request.after_history_check(history) {

@@ -228,15 +228,35 @@ pub(crate) fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in
     host.commands
         .blocking_send(text_command("from host"))
         .unwrap();
-    event_matching(
+    let Event::Message(original) = event_matching(
         &guest,
         |event| matches!(event, Event::Message(message) if message.text == "from host"),
+    ) else {
+        unreachable!()
+    };
+    // A published local edit was already applied by the session. It must
+    // reach the viewer without occupying another pending archive slot.
+    let change = crate::chat::revisions::new_message_change(
+        &original,
+        &host_id,
+        crate::chat::revisions::MessageOperation::Edit {
+            text: "edited".into(),
+        },
+    )
+    .unwrap();
+    host.commands
+        .blocking_send(Command::ChangeMessage(change))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::MessageChanged { author, .. } if author == &host_id),
     );
     guest.stop_and_wait().unwrap();
     event_matching(&host, |event| {
         assert!(!matches!(event, Event::Message(_)));
         matches!(event, Event::Members(members) if members.len() == 1)
     });
+    assert_eq!(host.chat_backlog.accepted_count(), RECORDS + 1);
     host.edits_full.store(false, Ordering::Release);
     for index in 0..RECORDS {
         let Event::Message(message) =

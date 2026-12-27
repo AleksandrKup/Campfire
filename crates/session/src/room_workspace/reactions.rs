@@ -12,7 +12,9 @@ use campfire_application::{
             ReactionCount, ReactionError, ReactionRequest, ReactionSummary, ReactionUpdate,
         },
     },
+    history::HistoryWriteState,
     room::{RoomEvent, RoomMessage},
+    session::QueueUnavailable,
 };
 use campfire_networking::{
     history::{HistoryService, Index},
@@ -26,7 +28,12 @@ impl Controller {
             .as_ref()
             .filter(|session| session.room.is_some())
             .ok_or(ReactionError::Unavailable)
-            .and_then(|session| session.queue_reaction(request));
+            .and_then(|session| {
+                if self.history.write_state() == HistoryWriteState::Full {
+                    return Err(ReactionError::Queue(QueueUnavailable::Full));
+                }
+                session.queue_reaction(request)
+            });
         if let Err(error) = result {
             self.output
                 .send(RoomEvent::ReactionFailed { error, local: true });
