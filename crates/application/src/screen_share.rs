@@ -106,6 +106,8 @@ pub enum Request {
         enabled: bool,
     },
     StopMonitoring,
+    /// Window visibility only. Does not change the saved monitoring preference.
+    LocalPreviewVisible(bool),
     PreviewVolume {
         peer: String,
         volume: u16,

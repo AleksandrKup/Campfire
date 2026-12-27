@@ -35,9 +35,11 @@ impl Session {
         let sink: Arc<dyn VideoPacketSink> = monitor.clone();
         let broadcast_id = source
             .register(connection.commands(), peer, |id| {
-                connection
-                    .screen_delivery()
-                    .watch(peer, Arc::downgrade(&sink), id);
+                if !local || !self.local_preview_suspended {
+                    connection
+                        .screen_delivery()
+                        .watch(peer, Arc::downgrade(&sink), id);
+                }
             })
             .inspect_err(|_| self.media.remove_frame(peer))?;
         self.pending_unwatch.retain(|previous| previous != peer);
@@ -69,11 +71,34 @@ impl Session {
             });
         }
         self.monitors.insert(peer.to_owned(), stream);
-        if local {
+        if local && !self.local_preview_suspended {
             connection.sharing_output().2.set_local_preview(true);
         }
         self.next_sample = Instant::now();
         Ok(())
+    }
+
+    pub(super) fn set_local_preview_visible(
+        &mut self,
+        peer: &str,
+        connection: &RoomConnection,
+        visible: bool,
+    ) {
+        self.local_preview_suspended = !visible;
+        let Some(stream) = self.monitors.get(peer).filter(|stream| stream.local) else {
+            return;
+        };
+        if visible {
+            // Install the decoder first. Restoring demand requests a keyframe.
+            let sink: Arc<dyn VideoPacketSink> = stream.monitor.clone();
+            connection
+                .screen_delivery()
+                .watch(peer, Arc::downgrade(&sink), None);
+        } else {
+            // Remote viewers can still need the encoder, even with no local view.
+            connection.screen_delivery().unwatch(peer);
+        }
+        connection.sharing_output().2.set_local_preview(visible);
     }
 
     pub(super) fn unwatch(

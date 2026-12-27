@@ -132,6 +132,10 @@ impl Controller {
                 });
                 Ok(())
             }
+            Request::LocalPreviewVisible(visible) => {
+                sharing.set_local_preview_visible(&session.own_id, &session.connection, visible);
+                Ok(())
+            }
             Request::StopMonitoring => {
                 sharing.clear_monitors(&session.connection, &mut session.voice, |peer| {
                     self.output.send(RoomEvent::ScreenShare {
@@ -310,6 +314,7 @@ pub(super) struct Session {
     active: Option<ActiveCapture>,
     media: Box<dyn RoomMedia>,
     monitors: HashMap<String, WatchedStream>,
+    local_preview_suspended: bool,
 
     telemetry: telemetry::Telemetry,
     pending_unwatch: Vec<String>,
@@ -337,6 +342,7 @@ impl Session {
             active: None,
             media,
             monitors: HashMap::new(),
+            local_preview_suspended: false,
 
             telemetry: Default::default(),
             pending_unwatch: Vec::new(),

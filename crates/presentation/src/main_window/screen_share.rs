@@ -129,6 +129,8 @@ pub(super) struct Panel {
     listing: bool,
     previewing: bool,
     local_preview_available: bool,
+    suspended_preview: Option<SessionId>,
+    retry_preview_visibility: bool,
     preview: Option<image::Handle>,
     sources: Vec<SourceChoice>,
     windows: Vec<SourceChoice>,
@@ -167,6 +169,8 @@ impl Panel {
             listing: false,
             previewing: false,
             local_preview_available: false,
+            suspended_preview: None,
+            retry_preview_visibility: false,
             preview: None,
             sources: Vec::new(),
             windows: Vec::new(),
@@ -193,8 +197,33 @@ impl Panel {
         self.copy = copy;
     }
 
+    pub(super) fn sync_local_preview(
+        &mut self,
+        session: Option<SessionId>,
+        in_tray: bool,
+        own_window: bool,
+        workspace: &mut impl Workspace,
+    ) {
+        self.retry_preview_visibility = false;
+        let Some(session) = session else {
+            self.suspended_preview = None;
+            return;
+        };
+        let visible = !in_tray || own_window;
+        let was_visible = self.suspended_preview != Some(session);
+        if visible == was_visible {
+            return;
+        }
+        match workspace.screen_share(session, Request::LocalPreviewVisible(visible)) {
+            Ok(()) => self.suspended_preview = (!visible).then_some(session),
+            Err(Error::Queue(QueueUnavailable::Full)) => self.retry_preview_visibility = true,
+            Err(_) => {}
+        }
+    }
+
     pub(super) fn needs_poll(&self) -> bool {
-        !self.volume_saves.is_empty()
+        self.retry_preview_visibility
+            || !self.volume_saves.is_empty()
             || self.dialog
                 && (self.listing
                     || self.previewing

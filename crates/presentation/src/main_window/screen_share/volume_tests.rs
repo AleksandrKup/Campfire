@@ -17,6 +17,7 @@ struct RecordingWorkspace {
     requests: Vec<Request>,
     save_error: Option<Error>,
     save_attempts: usize,
+    block_preview: bool,
 }
 
 impl Workspace for RecordingWorkspace {
@@ -54,6 +55,9 @@ impl Workspace for RecordingWorkspace {
         None
     }
     fn screen_share(&mut self, _: SessionId, request: Request) -> Result<(), Error> {
+        if self.block_preview && matches!(request, Request::LocalPreviewVisible(_)) {
+            return Err(Error::Queue(QueueUnavailable::Full));
+        }
         if matches!(request, Request::SetVolume { .. }) {
             self.save_attempts += 1;
             if let Some(error) = self.save_error {
@@ -140,6 +144,41 @@ fn slider_events(panel: &Panel, inputs: &[InputEvent]) -> Vec<Message> {
         );
     }
     messages
+}
+
+#[test]
+fn hiding_only_the_last_local_preview_suspends_work_and_restoring_retries() {
+    let mut panel = panel();
+    let mut workspace = RecordingWorkspace::default();
+    let session = Some(SessionId::unique());
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    panel.sync_local_preview(session, true, true, &mut workspace);
+    assert!(workspace.requests.is_empty());
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    workspace.block_preview = true;
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    assert!(panel.needs_poll());
+    workspace.block_preview = false;
+    panel.sync_local_preview(session, false, false, &mut workspace);
+    assert!(!panel.needs_poll());
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(session, true, true, &mut workspace);
+    panel.sync_local_preview(session, true, false, &mut workspace);
+    panel.sync_local_preview(Some(SessionId::unique()), true, false, &mut workspace);
+    panel.sync_local_preview(None, false, false, &mut workspace);
+    assert_eq!(panel.suspended_preview, None);
+    assert!(matches!(
+        workspace.requests.as_slice(),
+        [
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(true),
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(true),
+            Request::LocalPreviewVisible(false),
+            Request::LocalPreviewVisible(false)
+        ]
+    ));
 }
 
 #[test]

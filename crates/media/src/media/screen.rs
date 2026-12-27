@@ -453,6 +453,13 @@ pub(crate) mod tests {
         use std::time::Duration;
 
         campfire_networking::test_support::validate_ui_fixture_directory()?;
+        // A 640x360 preview and an original-size stream have different dimensions.
+        let display = moq_video::capture::displays()
+            .await?
+            .into_iter()
+            .next()
+            .context("No X11 display for capture")?;
+        let source_size = Size::new(display.width, display.height);
         for attempt in 1..=3 {
             let preview = PreviewCapture::start(Source::Display(None))?;
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -532,7 +539,11 @@ pub(crate) mod tests {
                 player.submit(packet.bytes);
             }
             if let Some(frame) = player.take_latest() {
-                anyhow::ensure!(frame.size() == Size::new(640, 360));
+                anyhow::ensure!(
+                    frame.size() == source_size,
+                    "Decoded {:?}, expected {source_size:?}",
+                    frame.size()
+                );
                 presented += 1;
             }
         }
@@ -543,8 +554,33 @@ pub(crate) mod tests {
                 && stages.enqueue_wait_us.is_some(),
             "Capture worker timings did not reach the application"
         );
+        // Enter the tray while already encoding. Drain in-flight packets and
+        // require an idle interval, then a new decodable start on restoration.
+        pressure.set_local_preview(false);
+        let idle_deadline = Instant::now() + Duration::from_secs(3);
+        while let Ok(packet) =
+            tokio::time::timeout(Duration::from_millis(300), packets.recv()).await
+        {
+            packet.context("Capture closed while hidden")?;
+            anyhow::ensure!(
+                Instant::now() < idle_deadline,
+                "Hidden preview kept encoding"
+            );
+        }
+        pressure.set_local_preview(true);
+        let restored = tokio::time::timeout(Duration::from_secs(3), packets.recv())
+            .await?
+            .context("No frame after restoring the local preview")?;
+        anyhow::ensure!(EncodedVideoPacket::parse(restored.bytes)?.keyframe);
+        pressure.set_audience(1, false);
+        pressure.set_local_preview(false);
+        for _ in 0..15 {
+            tokio::time::timeout(Duration::from_secs(2), packets.recv())
+                .await?
+                .context("Remote viewer lost the stream with a hidden local preview")?;
+        }
         println!(
-            "X11 preview IPC (3 captures and immediate cancellation), H.264 encode/decode and playout passed ({presented} frames)"
+            "X11 {source_size:?} preview IPC (3 captures and immediate cancellation), H.264 encode/decode and playout ({presented} frames), pause, keyframe and remote viewer passed"
         );
         Ok(())
     }

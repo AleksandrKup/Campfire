@@ -81,6 +81,19 @@ pub(super) fn update<
     state
         .live_video
         .set_visible(!state.tray_visibility.is_hidden());
+    let in_tray = state.tray_visibility.is_hidden();
+    let own_window = in_tray
+        && state.stream_window.window().is_some()
+        && state
+            .members
+            .iter()
+            .any(|member| member.local && state.stream_window.is_detached(&member.id));
+    state.screen_share.sync_local_preview(
+        state.room.as_ref().map(|room| room.session_id),
+        in_tray,
+        own_window,
+        &mut state.workspace,
+    );
     refresh_contact_visibility(state);
     // A timeline reply can arrive in the tray, on the contacts page, or
     // during a fullscreen call. Retry when the chat is actually shown.
