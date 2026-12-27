@@ -675,6 +675,11 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
 }
 
 pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edits_and_deletion() {
+    check_last_deletion(false);
+    check_last_deletion(true);
+}
+
+fn check_last_deletion(save_in_progress: bool) {
     use crate::chat::revisions::MessageOperation;
     let root = crate::storage::test_fixture_root()
         .join(format!("message-changes-network-{}", random_id()));
@@ -757,12 +762,28 @@ pub(crate) fn message_changes_bind_the_author_to_the_connection_and_deliver_edit
     let deletion =
         crate::chat::revisions::new_message_change(&original, &host_id, MessageOperation::Delete)
             .unwrap();
-    host.commands
-        .blocking_send(Command::ChangeMessage(deletion))
-        .unwrap();
-    // Closing immediately after a local deletion must give the live peer
-    // a chance to receive it, without waiting for a later room command.
-    host.stop_and_wait().unwrap();
+    if save_in_progress {
+        // The disk write completes only after the old room has stopped
+        // accepting new commands. An existing reservation can still publish.
+        let sender = host.commands.clone();
+        let slot = sender.clone().try_reserve_owned().unwrap();
+        let save = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !sender.is_closed() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            slot.send(Command::ChangeMessage(deletion));
+        });
+        host.stop_and_wait().unwrap();
+        save.join().unwrap();
+    } else {
+        host.commands
+            .blocking_send(Command::ChangeMessage(deletion))
+            .unwrap();
+        host.stop_and_wait().unwrap();
+    }
     let Event::MessageChanged { author, change } = event_matching(
         &guest,
         |event| matches!(event, Event::MessageChanged { author, change } if author == &host_id && matches!(change.operation, MessageOperation::Delete)),

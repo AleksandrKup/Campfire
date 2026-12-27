@@ -143,6 +143,16 @@ impl EventSource<contacts::Event> for ContactsConnection {
 
 pub use crate::files::uploads::UploadPause;
 
+/// One place in the old room's bounded queue. It cannot be reused for a
+/// different command or published on a subsequently opened connection.
+pub struct ClosingRevision(tokio::sync::mpsc::OwnedPermit<room::Command>);
+
+impl ClosingRevision {
+    pub fn publish(self, change: crate::chat::revisions::MessageChange) {
+        self.0.send(room::Command::ChangeMessage(change));
+    }
+}
+
 pub struct RoomConnection {
     runtime: room::RoomHandle,
     identity: SessionId,
@@ -167,6 +177,15 @@ impl RoomConnection {
         if self.runtime.edits_full.load(Ordering::Relaxed) != full {
             self.runtime.edits_full.store(full, Ordering::Release);
         }
+    }
+
+    pub fn reserve_closing_revision(&self) -> Result<ClosingRevision, QueueUnavailable> {
+        self.runtime
+            .commands
+            .clone()
+            .try_reserve_owned()
+            .map(ClosingRevision)
+            .map_err(unavailable)
     }
 
     /// Keep processing accepted edits after the media session has closed.

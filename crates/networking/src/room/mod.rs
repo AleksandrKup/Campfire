@@ -286,6 +286,11 @@ pub enum PortMappingStatus {
     Unavailable(campfire_application::network_settings::upnp::MappingFailure),
 }
 
+/// Leave at least half the shared shutdown deadline for sending queued edits.
+pub fn closing_write_budget() -> std::time::Duration {
+    connections::CHAT_DRAIN_TIMEOUT / 2
+}
+
 pub struct RoomHandle {
     #[cfg(feature = "test-support")]
     stopped: standard_channel::Receiver<()>,

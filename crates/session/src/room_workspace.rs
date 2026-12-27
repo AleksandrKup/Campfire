@@ -342,7 +342,7 @@ impl Controller {
                 .is_some_and(|room| room.sharing.is_watching())
             {
                 Duration::from_millis(8)
-            } else if self.room.is_some() {
+            } else if self.room.is_some() || self.retired_writes.awaiting_publication() {
                 POLL_INTERVAL
             } else {
                 Duration::from_millis(100)
@@ -563,6 +563,7 @@ pub mod test_support {
     };
     pub use super::handoff::tests::{
         device_handoff_journal, device_handoff_pair, device_handoff_round_trip,
+        switching_rooms_finishes_the_previous_rooms_deletion,
     };
     pub use super::profile_backup::tests::dismissing_settings_invalidates_a_late_file_selection;
     pub use super::retention::tests::a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay;

@@ -13,13 +13,17 @@ use campfire_application::{
         PinScope,
     },
     history::MessageChangeJob,
-    room::{RoomEvent, notice::Notice},
+    room::{
+        RoomEvent,
+        notice::{Delivery, Notice},
+    },
     session::QueueUnavailable,
 };
 use campfire_infrastructure::storage::{JsonSaveOutcome, save_json_with_outcome};
 use campfire_networking::{
     history::{HistoryService, Index, SaveEvent, Startup},
     room::{Command, Event},
+    session::{ClosingRevision, RoomConnection},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -37,6 +41,7 @@ pub(super) struct Changes {
     pending: VecDeque<PendingChange>,
     active: Option<ActiveChange>,
     publications: VecDeque<MessageChange>,
+    closing_revisions: Vec<ClosingRevision>,
     context: Option<ContextRead>,
 }
 
@@ -72,6 +77,31 @@ impl Changes {
             }
             Err(error) => Some((pending.local, SaveEvent::Failed(error.to_string()))),
         }
+    }
+
+    fn prepare_exit(&mut self, connection: &RoomConnection) -> Result<(), QueueUnavailable> {
+        let pending = self.publications.len()
+            + self.pending.iter().filter(|change| change.local).count()
+            + usize::from(self.active.as_ref().is_some_and(|job| job.local));
+        for _ in 0..pending {
+            self.closing_revisions
+                .push(connection.reserve_closing_revision()?);
+        }
+        Ok(())
+    }
+
+    fn finish_closing_revision(&mut self, event: &SaveEvent) -> anyhow::Result<()> {
+        // Retrying is not terminal. The same write will complete or fail later.
+        if matches!(event, SaveEvent::Retrying) {
+            return Ok(());
+        }
+        let slot = self.closing_revisions.pop();
+        if let (Some(slot), SaveEvent::Saved(message)) = (slot, event) {
+            let change = MessageChange::from_snapshot(message)?
+                .ok_or_else(|| anyhow::anyhow!("Missing saved revision"))?;
+            slot.publish(change);
+        }
+        Ok(())
     }
 
     pub(super) fn has_capacity(&self) -> bool {
@@ -113,6 +143,7 @@ struct RetiredRoom {
     archive: RetiredHistory,
     events: Receiver<Event>,
     waiters: Vec<mpsc::Sender<()>>,
+    retired_at: std::time::Instant,
 }
 
 impl RetiredRoom {
@@ -214,7 +245,6 @@ impl RetiredWrites {
         events: Receiver<Event>,
     ) {
         changes.context = None;
-        changes.publications.clear();
         self.0.push(RetiredRoom {
             id,
             own_id,
@@ -222,6 +252,7 @@ impl RetiredWrites {
             archive,
             events,
             waiters: Vec::new(),
+            retired_at: std::time::Instant::now(),
         });
     }
 
@@ -241,10 +272,28 @@ impl RetiredWrites {
         self.0.is_empty()
     }
 
+    pub(super) fn awaiting_publication(&self) -> bool {
+        self.0.iter().any(|room| {
+            !room.changes.closing_revisions.is_empty()
+                && room.retired_at.elapsed() < campfire_networking::room::closing_write_budget()
+        })
+    }
+
     fn poll(&mut self, history: &HistoryService, exiting: bool, mut report: impl FnMut(RoomEvent)) {
         self.0.retain_mut(|room| {
+            // The old RoomConnection has already been dropped. Never let a
+            // queued publication escape into a replacement room.
+            for change in room.changes.publications.drain(..) {
+                if let Some(slot) = room.changes.closing_revisions.pop() {
+                    slot.publish(change);
+                }
+            }
             let finished = room.drain(history, &mut report);
-            while let Some((_, event)) = room.changes.poll_save(&room.id, history) {
+            while let Some((local, event)) = room.changes.poll_save(&room.id, history) {
+                if local && let Err(error) = room.changes.finish_closing_revision(&event) {
+                    eprintln!("finish room revision: {error}");
+                    report(RoomEvent::Status(Notice::RevisionFailed));
+                }
                 match event {
                     SaveEvent::Saved(message) if message.is_deleted() => room
                         .archive
@@ -260,7 +309,13 @@ impl RetiredWrites {
             }
             // The desktop has confirmed exit. Cancel only a known failed write,
             // never a slow first attempt or an ordinary rewrite conflict.
-            if exiting && room.changes.active.as_ref().is_some_and(|job| job.retrying) {
+            if exiting
+                && let Some(active) = &room.changes.active
+                && active.retrying
+            {
+                if active.local {
+                    room.changes.closing_revisions.pop();
+                }
                 room.changes.active = None;
             }
             !finished || room.changes.saving()
@@ -278,6 +333,12 @@ impl Controller {
                 .map(|room| room.id)
                 .or_else(|| session.opening_room_id.take())
         {
+            if session.message_changes.prepare_exit(&session.connection)
+                == Err(QueueUnavailable::Full)
+            {
+                self.output
+                    .send(RoomEvent::Status(Notice::QueueFull(Delivery::Revision)));
+            }
             self.retired_writes.retain(
                 id,
                 std::mem::take(&mut session.own_id),

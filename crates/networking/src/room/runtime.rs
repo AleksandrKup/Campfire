@@ -515,6 +515,7 @@ pub(super) async fn run_room_service(
                 }
             }
         }));
+    let mut pending_changes = Vec::new();
     loop {
         // Missing capability (including older clients) is conservatively H.264.
         tokio::select! {
@@ -628,6 +629,12 @@ pub(super) async fn run_room_service(
                     }
                     // Local revisions are applied before publication. Echoing one
                     // into a stalled archive would consume a slot for no work.
+                    if *shutdown.borrow() {
+                        // This select can choose a command and shutdown in
+                        // the same turn. Preserve it ahead of the rest.
+                        pending_changes.push(change);
+                        break;
+                    }
                     recent_messages.apply_change(&own_id, &change);
                     if matches!(change.operation, crate::chat::revisions::MessageOperation::Delete) {
                         file_transfers.revoke_message(&change.message_id);
@@ -1483,8 +1490,9 @@ pub(super) async fn run_room_service(
     // and deletions have already been saved locally by the time they arrive.
     commands.close();
     let leaving = *shutdown.borrow() && !admission.access.is_revoked(own.address.id);
+    let close_budget = super::connections::CHAT_DRAIN_TIMEOUT;
+    let close_started = tokio::time::Instant::now();
     let mut pending_downloads = Vec::new();
-    let mut pending_changes = Vec::new();
     while let Ok(command) = commands.try_recv() {
         match command {
             Command::Download { request, .. } => pending_downloads.push(request),
@@ -1495,7 +1503,21 @@ pub(super) async fn run_room_service(
         }
     }
     let finish_chat = async {
-        if leaving {
+        if leaving && !peers.is_empty() {
+            // Closing the queue rejects new requests, but existing reservations
+            // can still deliver edits when a local disk write completes. With no
+            // reservations recv() returns immediately. Keep at least half the
+            // shared deadline available to the transport.
+            let archive_deadline = close_started + super::closing_write_budget();
+            while let Ok(Some(command)) =
+                tokio::time::timeout_at(archive_deadline, commands.recv()).await
+            {
+                if let Command::ChangeMessage(change) = command
+                    && change.validate().is_ok()
+                {
+                    pending_changes.push(change);
+                }
+            }
             let revisions: std::sync::Arc<[_]> = pending_changes.into();
             let final_revisions = peers
                 .values()
@@ -1503,11 +1525,8 @@ pub(super) async fn run_room_service(
                 .map(|(_, connection, _)| (connection.stable_id(), revisions.clone()))
                 .collect();
             finish_writes.send_replace(final_revisions);
-            let _ = tokio::time::timeout(
-                super::connections::CHAT_DRAIN_TIMEOUT,
-                finish_writes.closed(),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout_at(close_started + close_budget, finish_writes.closed()).await;
         }
         // The transfer cleanup and router can take longer. Neither may
         // prolong delivery past the deadline or keep a revoked link alive.
