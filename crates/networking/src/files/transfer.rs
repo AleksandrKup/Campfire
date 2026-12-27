@@ -197,7 +197,7 @@ pub async fn download(
 ) -> Result<PathBuf> {
     let result = async {
         let partial = store
-            .begin_download(&expected, &|| progress.cancellation_requested())
+            .begin_download(&expected, &|| progress.stop_request())
             .await
             .map_err(begin_download_error)?;
         let offset = partial.offset();
@@ -217,7 +217,7 @@ pub async fn download(
             Ok(response) => receive_partial(response, &expected, partial, &progress).await,
             Err(error) => {
                 partial
-                    .close(progress.cancellation_requested())
+                    .close(progress.discard_partial())
                     .await
                     .map_err(anyhow::Error::from_boxed)?;
                 Err(error)
@@ -247,7 +247,7 @@ pub(super) async fn receive_download(
     progress: &TransferProgress,
 ) -> Result<PathBuf> {
     let partial = LocalAttachments::new(root)
-        .begin_download(expected, &|| progress.cancellation_requested())
+        .begin_download(expected, &|| progress.stop_request())
         .await
         .map_err(begin_download_error)?;
     receive_partial(reader, expected, partial, progress).await
@@ -267,7 +267,7 @@ where
     let partial = begin_download_with_open(
         &LocalAttachments::new(root),
         expected,
-        &|| progress.cancellation_requested(),
+        &|| progress.stop_request(),
         open_file,
     )
     .await
@@ -341,14 +341,14 @@ async fn receive_partial(
     }.await;
     if let Err(error) = received {
         partial
-            .close(progress.cancellation_requested() || error.is::<InvalidPayload>())
+            .close(progress.discard_partial() || error.is::<InvalidPayload>())
             .await
             .map_err(anyhow::Error::from_boxed)?;
         return Err(error);
     }
     if !progress.begin_saving() {
         partial
-            .close(true)
+            .close(progress.discard_partial())
             .await
             .map_err(anyhow::Error::from_boxed)?;
         return Err(cancellation_error());

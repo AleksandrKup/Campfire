@@ -271,6 +271,7 @@ pub(crate) fn real_quic_organizer_admits_a_new_key_after_creator_stops_and_prese
     guest
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Admitted without creator".into(),
             media: None,
@@ -329,6 +330,7 @@ pub(crate) fn real_quic_organizer_admits_a_new_key_after_creator_stops_and_prese
     organizer
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Organizer response".into(),
             media: None,
@@ -492,6 +494,7 @@ pub(crate) fn real_quic_revoking_admission_power_invalidates_guest_permit_and_cr
     guest
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Creator reconfirmed".into(),
             media: None,

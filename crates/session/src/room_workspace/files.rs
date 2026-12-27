@@ -342,12 +342,6 @@ impl Transfers {
         }
     }
 
-    pub(super) fn saved(&mut self, id: &str, output: &Output<RoomEvent>) {
-        if let Some(file) = self.active.remove(id) {
-            file.report(output, FileStatus::Downloaded);
-        }
-    }
-
     pub(super) fn verified(&mut self, id: &str, success: bool, output: &Output<RoomEvent>) {
         if let Some(file) = self.active.remove(id) {
             let status = if success {
@@ -499,7 +493,11 @@ impl Controller {
                 clipboard_images,
                 caption,
             } => {
-                if session.transfers.offer.is_some() {
+                if self.history.write_state()
+                    == campfire_application::history::HistoryWriteState::Full
+                {
+                    FileUpdate::Sent(Err(FileError::Queue(QueueUnavailable::Full)))
+                } else if session.transfers.offer.is_some() {
                     FileUpdate::Sent(Err(FileError::Busy))
                 } else {
                     match session.offer_files(destination.channel, paths, clipboard_images, caption)

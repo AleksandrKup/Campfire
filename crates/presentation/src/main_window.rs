@@ -381,7 +381,7 @@ struct MainWindow<Workspace, Exporter> {
     timeline: timeline::Timeline,
     pending_jump: Option<timeline::Jump>,
     quality_open: bool,
-    quality: campfire_application::voice::quality::Snapshot,
+    quality: quality::State,
     profile_card: Option<profile_card::Panel>,
     unread: HashMap<String, campfire_application::chat::unread::Room>,
     read_pending: Option<(String, Option<TextChannel>)>,

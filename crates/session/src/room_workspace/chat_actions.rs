@@ -40,8 +40,100 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    fn saving(&self) -> bool {
+        self.active.is_some() || !self.pending.is_empty()
+    }
+
+    pub(super) fn busy_for_update(&self) -> bool {
+        self.saving() || !self.publications.is_empty()
+    }
+
+    fn poll_save(&mut self, room: &str, history: &HistoryService) -> Option<(bool, SaveEvent)> {
+        if let Some(active) = &self.active {
+            let event = active.job.poll()?;
+            let local = active.local;
+            self.active = None;
+            return Some((local, event));
+        }
+        let pending = self.pending.pop_front()?;
+        match history.save_message_change(room.to_owned(), pending.author, pending.change) {
+            Ok(job) => {
+                self.active = Some(ActiveChange {
+                    local: pending.local,
+                    job,
+                });
+                None
+            }
+            Err(error) => Some((pending.local, SaveEvent::Failed(error.to_string()))),
+        }
+    }
+
     pub(super) fn has_capacity(&self) -> bool {
         self.pending.len() < MAX_PENDING_CHANGES
+    }
+}
+
+/// Jobs already accepted from a room outlive its transport. Neither a lost
+/// connection nor a quick room switch should cancel an in-progress deletion.
+#[derive(Default)]
+pub(super) struct RetiredWrites(HashMap<String, Changes>);
+
+impl RetiredWrites {
+    fn retain(&mut self, room_id: String, mut changes: Changes) {
+        if changes.saving() {
+            changes.context = None;
+            changes.publications.clear();
+            self.0.insert(room_id, changes);
+        }
+    }
+
+    pub(super) fn resume(&mut self, room_id: &str) -> Changes {
+        self.0.remove(room_id).unwrap_or_default()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn poll(&mut self, history: &HistoryService) {
+        self.0.retain(|room, changes| {
+            while let Some((_, event)) = changes.poll_save(room, history) {
+                if let SaveEvent::Failed(error) = event {
+                    eprintln!("finish room history: {error}");
+                }
+            }
+            changes.saving()
+        });
+    }
+}
+
+impl Controller {
+    pub(super) fn retire_room(&mut self) {
+        if let Some(mut session) = self.room.take()
+            && let Some(room) = session.room.take()
+        {
+            self.retired_writes
+                .retain(room.id, std::mem::take(&mut session.message_changes));
+        }
+    }
+
+    pub(super) fn finish_history(&mut self) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.retired_writes.is_empty() {
+            self.retired_writes.poll(&self.history);
+            if self.retired_writes.is_empty() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                eprintln!("message changes still busy at exit");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !self.history.flush_pending_messages() {
+            eprintln!("could not save pending room history on exit");
+        }
     }
 }
 
@@ -321,33 +413,23 @@ impl Session {
     ) -> Option<campfire_application::room::TextChannel> {
         self.poll_context(output);
         let mut deleted_channel = None;
-        if let Some((local, event)) = self
+        while let Some((local, event)) = self
             .message_changes
-            .active
-            .as_ref()
-            .and_then(|active| active.job.poll().map(|event| (active.local, event)))
+            .poll_save(&self.room.as_ref()?.id, history)
         {
-            self.message_changes.active = None;
             match event {
                 SaveEvent::Saved(message) => {
                     deleted_channel = message.is_deleted().then_some(message.channel);
                     self.finish_change(output, *message, local);
                 }
-                SaveEvent::Failed(error) => report_change_error(output, local, &error),
-            }
-        }
-        if self.message_changes.active.is_none()
-            && let Some(room) = &self.room
-            && let Some(pending) = self.message_changes.pending.pop_front()
-        {
-            match history.save_message_change(room.id.clone(), pending.author, pending.change) {
-                Ok(job) => {
-                    self.message_changes.active = Some(ActiveChange {
-                        local: pending.local,
-                        job,
-                    })
+                SaveEvent::Unchanged => {
+                    // A replay must not invalidate an open search or publish again.
+                    // A local request still needs a terminal result for its editor.
+                    if local {
+                        output.send(RoomEvent::ChatAction(Ok(ChatActionResult::Changed)));
+                    }
                 }
-                Err(error) => report_change_error(output, pending.local, error.as_ref()),
+                SaveEvent::Failed(error) => report_change_error(output, local, &error),
             }
         }
         self.publish_changes(output);
@@ -537,6 +619,51 @@ fn history_failure(error: impl std::fmt::Display) -> ChatActionError {
 pub(super) mod context_tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    pub fn closing_a_room_finishes_accepted_message_changes() -> anyhow::Result<()> {
+        let directory = campfire_infrastructure::storage::test_fixture_root()
+            .join(campfire_infrastructure::random_id());
+        std::fs::create_dir_all(&directory)?;
+        let storage = campfire_networking::history::start(directory.clone());
+        let history: HistoryService = storage.clone();
+        let room = "d".repeat(64);
+        let mut message: ChatMessage = serde_json::from_value(serde_json::json!({
+            "id": "test", "author": "author", "name": "Name", "timestamp": 1, "text": "first"
+        }))?;
+        storage.append(&room, &message, 1)?;
+        let mut changes = Changes::default();
+        for operation in [
+            MessageOperation::Edit {
+                text: "second".into(),
+            },
+            MessageOperation::Delete,
+        ] {
+            let change = crate::chat::revisions::new_message_change(&message, "author", operation)?;
+            change.apply_to("author", &mut message)?;
+            changes.pending.push_back(PendingChange {
+                change,
+                author: "author".into(),
+                local: false,
+            });
+        }
+        // The edit is in flight and the deletion is waiting when the room closes.
+        assert!(changes.poll_save(&room, &history).is_none());
+        let mut retired = RetiredWrites::default();
+        retired.retain(room.clone(), changes);
+        assert!(retired.resume("another").has_capacity());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !retired.is_empty() {
+            assert!(Instant::now() < deadline);
+            retired.poll(&history);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let rows = storage.load(&room)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].message.is_deleted());
+        assert!(rows[0].message.text.is_empty());
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
+    }
 
     pub fn a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers() {
         let (started, running) = mpsc::sync_channel(1);

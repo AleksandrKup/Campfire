@@ -83,7 +83,8 @@ pub(crate) async fn cancelled_candidate_preserves_live_link_and_old_events_are_r
         assert!(!acknowledge_candidate(
             &candidate,
             Some(&incoming),
-            accepted
+            accepted,
+            None,
         ));
         assert!(incoming.close_reason().is_none());
         assert!(outgoing.close_reason().is_none());
@@ -114,7 +115,8 @@ pub(crate) async fn cancelled_candidate_preserves_live_link_and_old_events_are_r
         assert!(acknowledge_candidate(
             &new_incoming,
             Some(&incoming),
-            accepted
+            accepted,
+            None,
         ));
         receiver.await?;
         assert!(incoming.close_reason().is_some());

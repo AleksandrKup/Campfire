@@ -124,6 +124,7 @@ pub enum Command {
         allow: bool,
     },
     Text {
+        id: String,
         channel: crate::chat::channels::TextChannel,
         text: String,
         media: Option<crate::chat::media::ChatMedia>,

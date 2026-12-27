@@ -193,6 +193,24 @@ fn check_restored_session(
     );
     let reply = campfire_infrastructure::random_id();
     witness.send(TextChannel::General, reply.clone(), None, None)?;
+    let mut echoed = false;
+    room(
+        witness,
+        "local echo before draft acknowledgement",
+        |event| {
+            match event {
+                RoomEvent::Message(message) if message.own && message.text == reply => {
+                    echoed = true;
+                }
+                RoomEvent::SendAccepted => {
+                    assert!(echoed, "a queued command must not clear the draft");
+                    return Some(());
+                }
+                _ => {}
+            }
+            None
+        },
+    )?;
     room(
         client,
         "reply to transferred profile",

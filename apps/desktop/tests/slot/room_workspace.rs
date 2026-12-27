@@ -187,6 +187,19 @@ fn friend_avatar_removal_and_new_delivery_win_over_pending_restore() {
 }
 
 #[test]
+fn closing_a_room_finishes_accepted_message_changes() -> anyhow::Result<()> {
+    test_support::closing_a_room_finishes_accepted_message_changes()
+}
+
+#[test]
+fn installs_wait_for_unsaved_history() -> anyhow::Result<()> {
+    test_support::installs_wait_for_unsaved_history(
+        &crate::storage::test_fixture_root(),
+        desktop_platform(),
+    )
+}
+
+#[test]
 fn a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers() {
     test_support::a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers();
 }

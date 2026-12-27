@@ -96,9 +96,10 @@ pub(super) fn event_uses_active_connection(
 pub(super) fn acknowledge_candidate(
     candidate: &Connection,
     current: Option<&Connection>,
-    accepted: tokio::sync::oneshot::Sender<()>,
+    accepted: tokio::sync::oneshot::Sender<Option<crate::history::HistoryService>>,
+    history: Option<crate::history::HistoryService>,
 ) -> bool {
-    if candidate.close_reason().is_some() || accepted.send(()).is_err() {
+    if candidate.close_reason().is_some() || accepted.send(history).is_err() {
         candidate.close(0u32.into(), b"setup cancelled");
         return false;
     }

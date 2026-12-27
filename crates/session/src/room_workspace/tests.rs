@@ -94,6 +94,110 @@ pub fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_fail
     Ok(())
 }
 
+pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> anyhow::Result<()> {
+    use campfire_application::{
+        history::RoomHistory,
+        updates::{Backend, Channel, Failure, Offer, Request, Status},
+    };
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct FixtureInstaller(AtomicUsize);
+    impl Backend for FixtureInstaller {
+        fn channel(&self) -> Channel {
+            Channel::Windows
+        }
+        fn publisher_pinned(&self) -> bool {
+            true
+        }
+        fn pin(&self, _: &Path) -> Result<(), Failure> {
+            unreachable!()
+        }
+        fn check(&self, _: bool) -> Result<Option<Offer>, Failure> {
+            Ok(Some(Offer {
+                sequence: 1,
+                manifest: Vec::new(),
+            }))
+        }
+        fn download(&self, _: &Offer) -> Result<PathBuf, Failure> {
+            Ok("synthetic".into())
+        }
+        fn launch(&self, path: &Path) -> Result<(), Failure> {
+            assert_eq!(path, Path::new("synthetic"));
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    for automatic in [false, true]
+        .into_iter()
+        .filter(|automatic| !automatic || cfg!(windows))
+    {
+        let fixture = root.join(campfire_infrastructure::random_id());
+        let paths = DataPaths::in_directory(&fixture)?;
+        let room = "d".repeat(64);
+        let blocked = paths.chats.join(format!("{room}.jsonl"));
+        std::fs::create_dir_all(&blocked)?;
+        let history = campfire_networking::history::start(paths.chats.clone());
+        let message = serde_json::from_value(serde_json::json!({
+            "id": "pending", "author": "author", "name": "Name", "timestamp": 1, "text": "pending"
+        }))?;
+        assert!(history.queue_message(&room, &message, 1).is_none());
+        let installer = Arc::new(FixtureInstaller::default());
+        let mut workspace = DesktopRoomWorkspace::start_worker(
+            Setup {
+                application_version: "test",
+                attachment_files: LocalAttachments::new(paths.files.clone()),
+                retention_settings: Box::new(JsonRetentionSettings(paths.settings.clone())),
+                history: history.clone(),
+                paths,
+                settings: Settings {
+                    #[cfg(windows)]
+                    check_github_updates_at_startup: automatic,
+                    ..Settings::default()
+                },
+                updater: Some(installer.clone()),
+                local_avatar: None,
+                identity_store: Arc::new(PortableIdentityStore),
+                platform: platform.clone(),
+            },
+            campfire_networking::mode::EndpointMode::Loopback,
+        )?;
+        if !automatic {
+            workspace.request_update(Request::CheckAndInstall)?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut waiting = false;
+        loop {
+            let event = workspace
+                .worker
+                .wait_for_room_event(deadline.saturating_duration_since(Instant::now()))?;
+            if let RoomEvent::Updates(state) = event {
+                match state.status {
+                    Status::WaitingForIdle if !waiting => {
+                        std::thread::sleep(Duration::from_millis(150));
+                        assert_eq!(installer.0.load(Ordering::SeqCst), 0);
+                        std::fs::remove_dir(&blocked)?;
+                        assert!(history.flush_pending_messages());
+                        waiting = true;
+                    }
+                    Status::InstallerStarted => break,
+                    _ => {}
+                }
+            }
+        }
+        drop(workspace);
+        assert!(waiting);
+        assert_eq!(installer.0.load(Ordering::SeqCst), 1);
+        assert_eq!(history.load(&room)?.len(), 1);
+        std::fs::remove_dir_all(fixture)?;
+    }
+    Ok(())
+}
+
 pub async fn diagnostics_export_keeps_live_counts_and_omits_profile_details(
     root: &Path,
     platform: Platform,

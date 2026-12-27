@@ -257,8 +257,7 @@ pub fn automatic_capture_switches_hevc_h264_without_restarting_source() -> Resul
     campfire_networking::test_support::validate_ui_fixture_directory()?;
     let window = SourceWindow::start()?;
     let pressure = Arc::new(VideoSendPressure::default());
-    pressure.set_viewers(1);
-    pressure.set_hevc_compatible(true);
+    pressure.set_audience(1, true);
     let (sender, mut packets) = tokio::sync::mpsc::channel(8);
     let mut pending = Sharing::prepare(
         Source::Window(format!("window:{}", window.id)),
@@ -285,7 +284,7 @@ pub fn automatic_capture_switches_hevc_h264_without_restarting_source() -> Resul
         (false, VideoCodec::H264),
         (true, VideoCodec::H265),
     ] {
-        pressure.set_hevc_compatible(compatible);
+        pressure.set_audience(1, compatible);
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             if let Ok(error) = sharing.errors.try_recv() {

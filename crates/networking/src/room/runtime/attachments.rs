@@ -273,7 +273,7 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
 
     pub(super) async fn stop(&mut self) {
         for download in self.downloads.values() {
-            download.progress.cancel();
+            download.progress.pause_download();
         }
         for worker in self.verifications.values() {
             worker.abort();

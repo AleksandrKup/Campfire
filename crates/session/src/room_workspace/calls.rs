@@ -747,7 +747,7 @@ impl Controller {
             .as_ref()
             .is_some_and(|session| session.private_call)
         {
-            self.room.take();
+            self.retire_room();
             self.send_management_snapshot();
             self.output.send(RoomEvent::Left);
         } else if self.voice_active() {

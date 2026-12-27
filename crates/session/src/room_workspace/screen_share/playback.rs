@@ -126,6 +126,28 @@ impl Session {
         }
     }
 
+    /// A complete stop and restart can occur between two telemetry samples.
+    /// Consume every room snapshot before a later one replaces it.
+    pub(in crate::room_workspace) fn reconcile_remote_monitors(
+        &mut self,
+        connection: &RoomConnection,
+        members: &[campfire_networking::room::Member],
+        voice: &mut WorkspaceVoice,
+        mut publish: impl FnMut(Event),
+    ) {
+        let stopped = stopped_remote_monitors(
+            self.monitors
+                .iter()
+                .filter(|(_, stream)| !stream.local)
+                .map(|(peer, stream)| (peer.as_str(), stream.peer_id)),
+            members,
+        );
+        for peer in stopped {
+            self.unwatch(&peer, connection, voice);
+            publish(Event::MonitorStopped(peer));
+        }
+    }
+
     pub(super) fn poll_monitors(
         &mut self,
         connection: &RoomConnection,
@@ -134,25 +156,8 @@ impl Session {
         settings: &Settings,
         publish: &mut impl FnMut(Event),
     ) {
-        let sending = self.active.is_some();
         let now = Instant::now();
-        self.monitors.retain(|peer, stream| {
-            let sharing = if stream.local {
-                sending
-            } else {
-                members
-                    .iter()
-                    .any(|member| member.presence.sharing && member.address.id == stream.peer_id)
-            };
-            if !sharing {
-                connection.screen_delivery().unwatch(peer);
-                self.media.remove_frame(peer);
-                if stream.audio.attached {
-                    voice.unwatch_screen_audio(peer);
-                }
-                publish(Event::MonitorStopped(peer.clone()));
-                return false;
-            }
+        for (peer, stream) in &mut self.monitors {
             if !stream.local {
                 let gain = stream.gain();
                 if stream.audio.try_attach(now, || {
@@ -197,9 +202,27 @@ impl Session {
                     diagnostics,
                 )));
             }
-            true
-        });
+        }
     }
+}
+
+fn stopped_remote_monitors<'a>(
+    mut watching: impl Iterator<Item = (&'a str, campfire_networking::identity::EndpointId)>,
+    members: &[campfire_networking::room::Member],
+) -> Vec<String> {
+    let Some(first) = watching.next() else {
+        return Vec::new();
+    };
+    let sharing: std::collections::HashSet<_> = members
+        .iter()
+        .filter(|member| member.presence.sharing)
+        .map(|member| member.address.id)
+        .collect();
+    std::iter::once(first)
+        .chain(watching)
+        .filter(|(_, id)| !sharing.contains(id))
+        .map(|(peer, _)| peer.to_owned())
+        .collect()
 }
 
 pub(super) fn is_sharing(members: &[campfire_networking::room::Member], peer: &str) -> bool {
@@ -461,4 +484,46 @@ pub(in crate::room_workspace) mod tests {
         assert!(!monitor.submit(packet()));
         assert_eq!(monitor.frames.load(Relaxed), 2);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rapid_restart_or_departure_releases_only_the_previous_remote_monitor() {
+    use campfire_networking::{
+        identity::{EndpointAddr, SecretKey},
+        room::Member,
+    };
+    let mut sender = Member {
+        structured_calls: true,
+        name: "One".into(),
+        address: EndpointAddr::new(SecretKey::generate().public()),
+        presence: Default::default(),
+        contact: None,
+    };
+    sender.presence.sharing = true;
+    let mut other = sender.clone();
+    other.address = EndpointAddr::new(SecretKey::generate().public());
+    let mut watching = std::collections::HashMap::from([
+        ("first".to_owned(), sender.address.id),
+        ("second".to_owned(), other.address.id),
+    ]);
+    // All three snapshots can arrive before the first 500 ms statistics tick.
+    for sharing in [true, false, true] {
+        sender.presence.sharing = sharing;
+        for peer in stopped_remote_monitors(
+            watching.iter().map(|(name, id)| (name.as_str(), *id)),
+            &[sender.clone(), other.clone()],
+        ) {
+            assert!(watching.remove(&peer).is_some());
+        }
+    }
+    assert!(watching.insert("first".into(), sender.address.id).is_none());
+    assert_eq!(watching.len(), 2);
+    assert_eq!(
+        stopped_remote_monitors(
+            watching.iter().map(|(name, id)| (name.as_str(), *id)),
+            &[other]
+        ),
+        ["first"]
+    );
 }

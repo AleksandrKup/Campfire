@@ -145,10 +145,13 @@ impl ScreenAudioInput {
     }
 
     pub fn submit(&self, bytes: Bytes) {
-        if !Self::is_packet(&bytes) || self.deafened.load(Ordering::Relaxed) {
+        if !Self::is_packet(&bytes) || self.deafened.load(Ordering::Acquire) {
             return;
         }
         if let Ok(mut pending) = self.pending.lock() {
+            if self.deafened.load(Ordering::Acquire) {
+                return;
+            }
             if self.discard_pending.swap(false, Ordering::AcqRel) {
                 pending.clear();
             }

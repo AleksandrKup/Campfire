@@ -49,7 +49,7 @@ impl Controller {
     ) {
         self.prepare_retention_room_transition();
         self.cancel_share_preview();
-        self.room.take();
+        self.retire_room();
         let private_call =
             members.is_some() || invite.as_ref().is_some_and(Invite::is_private_call);
         let room_id = invite.as_ref().map(Invite::room_id);
@@ -88,6 +88,7 @@ impl Controller {
             publish_invitation: false,
             transfers: files::Transfers::default(),
             shared_pins: Vec::new(),
+            pending_send: None,
             message_changes: chat_actions::Changes::default(),
             reactions: crate::chat::reactions::ReactionState::default(),
             voice: WorkspaceVoice::with_idle_state(

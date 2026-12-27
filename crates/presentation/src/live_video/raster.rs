@@ -78,15 +78,20 @@ impl<T> Uploads<T> {
         self.pending = None;
     }
 
+    pub(super) fn needs_upload(&self, peer: &str, frame: u64) -> bool {
+        self.peer.as_deref() != Some(peer) || !self.processed(frame)
+    }
+
+    fn processed(&self, frame: u64) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|(ready, _)| *ready == frame)
+            || self.failed == Some(frame)
+    }
+
     pub(super) fn begin(&mut self, frame: u64) -> Option<Completion<T>> {
         self.peer.as_ref()?;
-        if self.is_pending()
-            || self
-                .current
-                .as_ref()
-                .is_some_and(|(ready, _)| *ready == frame)
-            || self.failed == Some(frame)
-        {
+        if self.is_pending() || self.processed(frame) {
             return None;
         }
         let result = Arc::new(OnceLock::new());
@@ -109,6 +114,23 @@ impl<T> Uploads<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_frame_needs_a_follow_up_only_on_first_show_or_replacement() {
+        let mut uploads = Uploads::default();
+        assert!(uploads.needs_upload("first", 1));
+        uploads.select(Some("first"));
+        uploads.begin(1).unwrap().complete(10);
+        uploads.poll();
+        assert!(!uploads.needs_upload("first", 1));
+        assert!(uploads.needs_upload("second", 1));
+        assert!(uploads.needs_upload("first", 2));
+        drop(uploads.begin(2).unwrap());
+        uploads.poll();
+        assert!(!uploads.needs_upload("first", 2));
+        uploads.select(None);
+        assert!(uploads.needs_upload("first", 1));
+    }
 
     #[test]
     fn a_slow_upload_keeps_the_ready_frame_and_skips_superseded_work() {

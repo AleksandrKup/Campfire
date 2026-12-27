@@ -126,13 +126,15 @@ impl ScreenDelivery {
 
     pub(super) fn is_watching(&self, peer: &str) -> bool {
         // Network-only fixtures consume video without opening a decoder.
-        cfg!(feature = "test-support")
-            || self
-                .inputs
-                .lock()
-                .unwrap()
-                .get(peer)
-                .is_some_and(|input| input.strong_count() > 0)
+        cfg!(feature = "test-support") || self.has_subscriber(peer)
+    }
+
+    pub(super) fn has_subscriber(&self, peer: &str) -> bool {
+        self.inputs
+            .lock()
+            .unwrap()
+            .get(peer)
+            .is_some_and(|input| input.strong_count() > 0)
     }
 
     pub fn watch_audio(&self, peer: &str, input: Weak<ScreenAudioInput>) {

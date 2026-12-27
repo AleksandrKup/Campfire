@@ -9,6 +9,7 @@ use std::{
 
 fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        id: crate::identifiers::random_id(),
         channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,

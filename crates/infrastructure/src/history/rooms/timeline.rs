@@ -1,5 +1,5 @@
 use super::{
-    ChatMessage, HistoryRecord, HistoryStorage, Reply, decode_record, ensure_regular_or_missing,
+    ChatMessage, HistoryRecord, HistoryStorage, Reply, decode_record,
     records::{RecordLine, read_record_line},
 };
 use anyhow::Result;
@@ -116,30 +116,12 @@ impl<R: Reply> Default for Startup<R> {
 }
 
 impl<R: Reply> HistoryStorage<R> {
-    fn timeline_reader(&self, room: &str) -> Result<Option<BufReader<File>>> {
-        let path = self.room_path(room)?;
-        ensure_regular_or_missing(&path)?;
-        match File::open(path) {
-            Ok(file) => Ok(Some(BufReader::new(file))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub fn build_timeline(&self, room: &str) -> Result<Startup<R>> {
         // Snapshot queued messages before opening the file. A retry can commit
         // in the meantime, in which case the disk record takes precedence.
         let pending = self.pending_room_messages(room);
         let mut startup = Startup::default();
-        let reader = match self.timeline_reader(room) {
-            Ok(reader) => reader,
-            Err(error) if pending.is_empty() => return Err(error),
-            Err(error) => {
-                eprintln!("history read while messages are pending: {error:#}");
-                None
-            }
-        };
-        if let Some(mut reader) = reader {
+        if let Some(mut reader) = self.snapshot_reader(room, &pending)? {
             let checkpoint = self.timeline_checkpoint(room, &mut reader)?;
             startup.index = checkpoint.index.clone();
             for channel in TextChannel::ALL {

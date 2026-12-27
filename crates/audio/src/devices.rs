@@ -19,6 +19,20 @@ use super::playback::{Mixer, MixerControl, OutputMixer};
 #[path = "devices/linux.rs"]
 mod linux;
 
+// A synchronous start error may never reach the driver's error callback.
+// This applies to both the replacement and the previous stream on rollback.
+fn start_output<E>(
+    enabled: &AtomicBool,
+    health: &super::device_recovery::DeviceHealth,
+    play: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    enabled.store(true, Ordering::Relaxed);
+    play().inspect_err(|_| {
+        enabled.store(false, Ordering::Relaxed);
+        health.fail();
+    })
+}
+
 pub(super) struct PreparedOutput {
     stream: Stream,
     pub(super) enabled: Arc<AtomicBool>,
@@ -95,11 +109,7 @@ impl PreparedOutput {
         })
     }
     pub(super) fn start(&self) -> Result<()> {
-        self.enabled.store(true, Ordering::Relaxed);
-        if let Err(error) = self.stream.play() {
-            self.enabled.store(false, Ordering::Relaxed);
-            return Err(error.into());
-        }
+        start_output(&self.enabled, &self.health, || self.stream.play())?;
         Ok(())
     }
     pub(super) fn pause(&self) {
@@ -240,4 +250,30 @@ fn cpal_devices(host: &Host, include: impl Fn(&cpal::DeviceId) -> bool) -> Resul
         devices.push(AudioDevice { id, name });
     }
     Ok(catalog)
+}
+
+#[cfg(test)]
+#[test]
+fn output_start_and_rollback_failures_schedule_retry_without_a_callback() {
+    use super::device_recovery::{DeviceHealth, Retry};
+    use std::time::{Duration, Instant};
+
+    let enabled = AtomicBool::new(false);
+    let previous = DeviceHealth::default();
+    let replacement = DeviceHealth::default();
+    for health in [&replacement, &previous] {
+        assert!(start_output(&enabled, health, || Err(())).is_err());
+        assert!(!enabled.load(Ordering::Relaxed));
+        assert!(health.failed());
+        assert!(health.take_notice());
+        assert!(!health.take_notice());
+    }
+    let now = Instant::now();
+    let mut retry = Retry::default();
+    assert!(!retry.due(previous.failed(), now));
+    assert!(retry.due(previous.failed(), now + Duration::from_secs(1)));
+    let restored = DeviceHealth::default();
+    start_output(&enabled, &restored, || Ok::<_, ()>(())).unwrap();
+    assert!(enabled.load(Ordering::Relaxed));
+    assert!(!restored.failed());
 }

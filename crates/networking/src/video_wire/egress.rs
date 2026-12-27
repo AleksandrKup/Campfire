@@ -2,7 +2,7 @@ use campfire_application::media_statistics::SendPressureSample;
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -26,8 +26,9 @@ pub struct VideoEgressFeedback {
 /// Shared counters and recent path estimates for one outgoing screen stream.
 #[derive(Default)]
 pub struct VideoSendPressure {
-    viewers: AtomicUsize,
-    hevc_compatible: AtomicBool,
+    // The encoder must never see a count from a new audience together
+    // with an old compatibility flag, even across a worker process.
+    audience: Mutex<(usize, bool)>,
     blocked_writes: AtomicU64,
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
@@ -48,8 +49,7 @@ impl VideoSendPressure {
     }
 
     pub fn update_from_client(&self, feedback: VideoEgressFeedback) {
-        self.set_viewers(feedback.viewers);
-        self.set_hevc_compatible(feedback.hevc_compatible);
+        self.set_audience(feedback.viewers, feedback.hevc_compatible);
         *self.bandwidth_sample.lock().unwrap() = feedback
             .bandwidth_estimate_bps
             .map(|bps| (Instant::now(), bps));
@@ -65,20 +65,16 @@ impl VideoSendPressure {
             feedback.high_latency_path_active.then(Instant::now);
     }
 
-    pub fn set_hevc_compatible(&self, compatible: bool) {
-        self.hevc_compatible.store(compatible, Ordering::Relaxed);
-    }
-
-    pub fn set_viewers(&self, viewers: usize) {
-        self.viewers.store(viewers, Ordering::Relaxed);
+    pub fn set_audience(&self, viewers: usize, hevc_compatible: bool) {
+        *self.audience.lock().unwrap() = (viewers, viewers != 0 && hevc_compatible);
     }
 
     pub fn feedback(&self) -> VideoEgressFeedback {
-        let viewers = self.viewers.load(Ordering::Relaxed);
+        let (viewers, hevc_compatible) = *self.audience.lock().unwrap();
         let pressure = self.sample();
         VideoEgressFeedback {
             viewers,
-            hevc_compatible: self.hevc_compatible.load(Ordering::Relaxed),
+            hevc_compatible,
             blocked_writes: pressure.blocked_writes,
             delay_samples: pressure.delay_samples,
             loss_samples: pressure.loss_samples,
@@ -304,4 +300,33 @@ pub(super) mod test_support {
         pressure.observe_path_rtt(now + Duration::from_millis(999), Duration::from_millis(20));
         assert!(!pressure.high_latency_path_active(now + PATH_ACTIVITY_WINDOW));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn first_hevc_viewer_and_worker_feedback_are_published_as_one_snapshot() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            for index in 0..5_000 {
+                source.set_audience(index % 2, true);
+                worker.update_from_client(source.feedback());
+            }
+        });
+        barrier.wait();
+        for _ in 0..5_000 {
+            for pressure in [&source, &worker] {
+                let snapshot = pressure.feedback();
+                assert_eq!(snapshot.hevc_compatible, snapshot.viewers == 1);
+            }
+        }
+    });
+    assert!(worker.feedback().hevc_compatible);
+    source.set_audience(2, false);
+    worker.update_from_client(source.feedback());
+    assert_eq!(worker.feedback().viewers, 2);
+    assert!(!worker.feedback().hevc_compatible);
 }

@@ -302,7 +302,7 @@ async fn run_scenario(config: FixtureConfig, scenario: Scenario) -> Result<Scena
     for _ in 0..config.viewers {
         viewers.push(Viewer::connect(&publisher, &video, pressure.clone()).await?);
     }
-    pressure.set_viewers(viewers.len());
+    pressure.set_audience(viewers.len(), false);
     let before_load: Vec<_> = viewers.iter().map(Viewer::quic_report).collect();
     let (sent_at, final_video_bps_per_viewer) = tokio::try_join!(
         send_voice(&viewers, config.duration_seconds),

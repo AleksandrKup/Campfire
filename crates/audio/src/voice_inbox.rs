@@ -98,15 +98,34 @@ pub(super) struct VoiceInbox {
 }
 
 impl VoiceInbox {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn receive(&self, peer: String, packet: &Bytes, volume_percent: u16) {
+        self.receive_in_generation(peer, packet, volume_percent, self.generation());
+    }
+
+    pub(super) fn receive_in_generation(
+        &self,
+        peer: String,
+        packet: &Bytes,
+        volume_percent: u16,
+        generation: u64,
+    ) {
         let Some((header, payload)) = voice_codec::parse_packet(packet) else {
             return;
         };
         let arrived_at = Instant::now();
-        let generation = self.generation.load(Ordering::Acquire);
         #[cfg(feature = "test-support")]
         crate::trace_voice(header, "receive");
         if let Ok(mut pending) = self.pending.lock() {
+            // A producer can be delayed by a volume change or an inbox flush.
+            // Reject it before it can retire the current microphone session.
+            if generation != self.generation() {
+                return;
+            }
             if pending
                 .allowed
                 .as_ref()
@@ -188,6 +207,18 @@ impl VoiceInbox {
             return;
         }
         let voice = channels.entry(received.peer).or_default();
+        if voice
+            .voice_source
+            .as_ref()
+            .is_none_or(|source| !Arc::ptr_eq(source, &received.active))
+        {
+            // A participant can leave and return between device callbacks. The
+            // new inbox owns a distinct decoder even with the same peer ID.
+            *voice = PlaybackChannel {
+                voice_source: Some(received.active),
+                ..Default::default()
+            };
+        }
         voice.set_gain(f32::from(received.volume_percent.min(200)) / 100.0);
         if voice.gain == 0.0 || !voice.accepts_session(received.header.session) {
             return;
@@ -213,9 +244,20 @@ impl VoiceInbox {
         }
     }
 
-    pub(super) fn reset(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+    // Muting playback or recovering an output does not change the voice route.
+    // Preserve retired sessions and the duplicate window just like the mixer.
+    pub(super) fn discard_pending(&self) {
         if let Ok(mut pending) = self.pending.lock() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            for inbox in pending.peers.values_mut() {
+                inbox.packets.clear();
+            }
+        }
+    }
+
+    pub(super) fn reset(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            self.generation.fetch_add(1, Ordering::AcqRel);
             for inbox in pending.peers.values() {
                 inbox.active.store(false, Ordering::Release);
             }

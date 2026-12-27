@@ -152,6 +152,7 @@ pub(crate) mod tests {
         guest
             .commands
             .blocking_send(Command::Text {
+                id: crate::identifiers::random_id(),
                 channel: Default::default(),
                 text: "Private message".into(),
                 media: None,

@@ -62,13 +62,13 @@ pub(super) fn channel(
                 }
                 room_id = Some(id);
             }
-            Event::Message(message)
-                if let (Some(history), Some(id)) = (&history, &room_id)
-                    && !seen.contains(&MessageKey::from(&*message)) =>
-            {
+            Event::Message(message) if let (Some(history), Some(id)) = (&history, &room_id) => {
+                let key = MessageKey::from(&*message);
+                if seen.contains(&key) {
+                    return None;
+                }
                 let received_at = timestamp();
                 let offset = history.queue_message(id, message, received_at);
-                let key = MessageKey::from(&*message);
                 initial_history
                     .0
                     .lock()

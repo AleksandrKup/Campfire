@@ -33,7 +33,7 @@ impl Controller {
                         .map_or(RoomError::Disconnected, RoomError::ConnectionFailed);
                     self.cancel_calls();
                     self.cancel_share_preview();
-                    self.room.take();
+                    self.retire_room();
                     self.send_management_snapshot();
                     self.output.send(RoomEvent::Closed(error));
                     return;
@@ -48,7 +48,7 @@ impl Controller {
                     }
                     self.cancel_calls();
                     self.cancel_share_preview();
-                    self.room.take();
+                    self.retire_room();
                     self.send_management_snapshot();
                     self.output
                         .send(RoomEvent::Closed(RoomError::AccessRevoked));
@@ -235,6 +235,7 @@ impl Controller {
                     .flatten()
                     .map(|record| session.message_view(record.message))
                     .collect();
+                session.message_changes = self.retired_writes.resume(&id);
                 session.room = Some(room.clone());
                 session.room_name_pending = true;
                 let selected = self
@@ -286,7 +287,10 @@ impl Controller {
                 session.transfers.offer_finished(success, &self.output)
             }
             Event::DownloadStarted { id, progress } => session.transfers.started(&id, progress),
-            Event::FileSaved { id, .. } => session.transfers.saved(&id, &self.output),
+            // The notification may arrive after poll has completed this download
+            // and verification has started for the same ID. Only the progress
+            // belonging to the current operation can finish it.
+            Event::FileSaved { .. } => session.transfers.poll(&self.output),
             Event::FileVerified { id, result } => {
                 session
                     .transfers
@@ -327,6 +331,18 @@ impl Controller {
             }
             Event::ConnectionStatus(status) => session.sharing.set_connections(status),
             Event::Members(members) => {
+                let identity = session.connection.identity();
+                session.sharing.reconcile_remote_monitors(
+                    &session.connection,
+                    &members,
+                    &mut session.voice,
+                    |event| {
+                        self.output.send(RoomEvent::ScreenShare {
+                            session: identity,
+                            event,
+                        })
+                    },
+                );
                 if members.len() > 1
                     && session.room.as_ref().is_some_and(|room| {
                         !room.private_call
@@ -405,6 +421,11 @@ impl Controller {
                 )
             }
             Event::Message(message) => {
+                // The event bridge has now handed this exact message to the
+                // journal or its retry queue. A successful try_send alone does
+                // not mean the network worker ever processed the command.
+                let accepted = message.author == session.own_id
+                    && session.pending_send.as_ref() == Some(&message.id);
                 let target = MessageKey::from(&message);
                 let location = session.connection.take_history_location(&target);
                 let received_at = location.map_or_else(crate::clock::timestamp, |(_, at)| at);
@@ -465,6 +486,10 @@ impl Controller {
                     session.apply_pending_reactions(&self.history, &self.output, &target);
                 } else if let Ok(Some(change)) = MessageChange::from_snapshot(&message) {
                     session.queue_change(message.author, change);
+                }
+                if accepted {
+                    session.pending_send = None;
+                    self.output.send(RoomEvent::SendAccepted);
                 }
             }
             Event::Reaction { actor, change } => {

@@ -551,7 +551,7 @@ fn update_inner<
                 .map(Message::HistorySearch);
         }
         Message::ChatActions(chat_actions::Message::Jump(target, channel))
-            if state.transition.is_none() && !state.chat_actions.is_busy() =>
+            if state.can_change_room() =>
         {
             state.chat_actions.update(chat_actions::Message::Cancel);
             state.overlay.reveal_chat();
@@ -729,6 +729,7 @@ fn update_inner<
         }
         Message::TimelineLatest => {
             state.timeline.clear();
+            state.refresh_message_context();
             return iced::widget::operation::snap_to(
                 timeline::scroll_id(),
                 iced::widget::operation::RelativeOffset::START,
@@ -956,6 +957,7 @@ fn update_inner<
             let profile_focus = match state.settings.poll_profile(&mut state.workspace) {
                 Some(Ok(language)) => {
                     state.copy = (state.copy_for_language)(language);
+                    state.quality.refresh_labels();
                     state.tray.refresh_labels();
                     state.status = state
                         .status
@@ -992,16 +994,7 @@ fn update_inner<
             if state.close_request.is_none() {
                 if state.room.is_some() && state.transition.is_none() {
                     state.chat_actions.refresh_shared_pins(&mut state.workspace);
-                    state.chat_actions.refresh_context(
-                        state.timeline.content_revision(),
-                        state
-                            .timeline
-                            .rows(&state.messages)
-                            .iter()
-                            .filter(|entry| entry.message.channel == state.drafts.channel())
-                            .map(|entry| &entry.message),
-                        &mut state.workspace,
-                    );
+                    state.refresh_message_context();
                 }
                 state.mark_visible_chat();
             }

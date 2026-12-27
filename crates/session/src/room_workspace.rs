@@ -239,6 +239,7 @@ struct Controller {
     drafts_need_write: bool,
     unread_pending: Option<Instant>,
     file_jobs: files::FileJobs,
+    retired_writes: chat_actions::RetiredWrites,
     history: HistoryService,
     attachment_files: LocalAttachments,
     identity_store: Arc<dyn IdentityStore>,
@@ -272,6 +273,7 @@ struct Session {
     publish_invitation: bool,
     transfers: files::Transfers,
     shared_pins: Vec<MessageKey>,
+    pending_send: Option<String>,
     message_changes: chat_actions::Changes,
     reactions: crate::chat::reactions::ReactionState,
     voice: WorkspaceVoice,
@@ -346,11 +348,9 @@ impl Controller {
                     self.persist_drafts();
                 }
                 Ok(Intent::Send(channel, text, media, reply_to)) => {
-                    let event = match self.send(channel, text, media, reply_to) {
-                        Ok(()) => RoomEvent::SendAccepted,
-                        Err(error) => RoomEvent::SendFailed(error),
-                    };
-                    self.output.send(event);
+                    if let Err(error) = self.send(channel, text, media, reply_to) {
+                        self.output.send(RoomEvent::SendFailed(error));
+                    }
                 }
                 Ok(Intent::ChatAction(action)) => self.apply_chat_action(action),
                 Ok(Intent::ReadTimeline(request)) => self.read_timeline(request),
@@ -437,6 +437,15 @@ impl Controller {
             self.poll_contacts();
             self.poll_friend_avatars();
             self.poll_room();
+            // While opening, the new initial timeline may already be in
+            // flight. Resume its matching jobs at Ready before polling them.
+            if !self
+                .room
+                .as_ref()
+                .is_some_and(|session| session.room.is_none())
+            {
+                self.retired_writes.poll(&self.history);
+            }
             self.poll_timeline();
             self.persist_unread(false);
             let level = self
@@ -493,8 +502,9 @@ impl Controller {
         self.diagnostics.finish_export();
         self.stop_retention();
         self.cancel_calls();
-        self.room.take();
+        self.retire_room();
         let _ = self.contacts.stop_and_wait();
+        self.finish_history();
     }
 }
 
@@ -508,6 +518,7 @@ pub mod test_support {
     #[cfg(target_os = "linux")]
     pub use super::calls::tests::loopback_workspaces_cancel_and_confirm_private_contact_calls;
     pub use super::chat_actions::context_tests::a_blocked_context_read_never_blocks_its_caller_or_creates_parallel_readers;
+    pub use super::chat_actions::context_tests::closing_a_room_finishes_accepted_message_changes;
     pub use super::files::tests::{
         file_catalog_keeps_media_filters_timestamps_and_old_pages,
         file_locator_error_does_not_prevent_a_later_retry,
@@ -530,6 +541,7 @@ pub mod test_support {
         screen_audio_output_failure_retries_without_spam_and_recovers,
     };
     pub use super::tests::diagnostics_export_keeps_live_counts_and_omits_profile_details;
+    pub use super::tests::installs_wait_for_unsaved_history;
     pub use super::tests::room_entry_receives_the_invitation_error_and_the_final_shared_socket_failure;
     pub use super::voice::tests::workspace_starts_without_audio_and_transmission_requires_an_open_gate;
     pub use super::voice_preferences::tests::applying_voice_preferences_preserves_the_portable_profile_format;

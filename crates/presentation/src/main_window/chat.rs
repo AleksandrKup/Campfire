@@ -809,24 +809,14 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                     })
                     .into())
             )
-            .extend(
-                state
-                    .quality
-                    .connections
-                    .iter()
-                    .find(|connection| connection.peer == member.id)
-                    .map(|connection| {
-                        let (loss, color) = super::quality::loss_text(connection.network);
-                        tooltip(
-                            text(super::quality::connection_text(connection.network))
-                                .size(11)
-                                .color(color),
-                            text(loss).size(12),
-                            tooltip::Position::Left,
-                        )
-                        .into()
-                    })
-            )
+            .extend(state.quality.label(&member.id).map(|label| {
+                tooltip(
+                    text(&label.route).size(11).color(label.color),
+                    text(&label.loss).size(12),
+                    tooltip::Position::Left,
+                )
+                .into()
+            }))
             .spacing(3)
             .width(Length::Fill)
             .clip(true),

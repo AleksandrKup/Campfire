@@ -1,6 +1,7 @@
 //! One portable update job at a time; installer startup passes back through the controller.
 use super::{Controller, Settings};
 use campfire_application::{
+    history::HistoryWriteState,
     room::RoomEvent,
     updates::{Backend, Channel, Failure, Offer, Preferences, Request, Snapshot, Status},
 };
@@ -30,12 +31,17 @@ enum Job {
     Install,
 }
 
+struct PreparedInstall {
+    path: PathBuf,
+    automatic: bool,
+}
+
 pub(super) struct Updates {
     backend: Option<Arc<dyn Backend>>,
     job: Option<(Job, Receiver<Result<Outcome, Failure>>)>,
     startup_checked: bool,
     deadline: Option<Instant>,
-    prepared: Option<PathBuf>,
+    prepared: Option<PreparedInstall>,
     offered: Option<Arc<Offer>>,
     dismissed: Option<u64>,
     upload_pause: Option<campfire_networking::session::UploadPause>,
@@ -166,15 +172,21 @@ impl Controller {
                     self.updates.status = Status::SaveFailed;
                 } else {
                     self.updates.deadline = None;
+                    let cancel_startup = !preferences.startup
+                        && self
+                            .updates
+                            .prepared
+                            .as_ref()
+                            .is_some_and(|install| install.automatic);
                     if self.updates.status == Status::SaveFailed
-                        || (!preferences.startup && self.updates.status == Status::WaitingForIdle)
+                        || (cancel_startup && self.updates.status == Status::WaitingForIdle)
                     {
                         self.updates.status = Status::Idle;
                     }
                     if !preferences.background.enabled {
                         self.updates.offered = None;
                     }
-                    if !preferences.startup {
+                    if cancel_startup {
                         self.updates.prepared = None;
                     }
                 }
@@ -209,6 +221,7 @@ impl Controller {
             } if matches!(channel, Channel::Portable | Channel::Windows)
                 && self.updates.job.is_none() =>
             {
+                self.updates.prepared = None;
                 let picker = self.ui.clone();
                 let pinned = self.updates.pinned;
                 self.updates.start(Job::Local, move |backend| {
@@ -232,6 +245,14 @@ impl Controller {
         }
         self.publish_updates();
     }
+    fn history_ready_for_restart(&self) -> bool {
+        self.retired_writes.is_empty()
+            && self.history.write_state() == HistoryWriteState::Idle
+            && !self.room.as_ref().is_some_and(|room| {
+                room.message_changes.busy_for_update() || room.pending_send.is_some()
+            })
+    }
+
     fn start_installer(&mut self, path: PathBuf) {
         self.updates.start(Job::Install, move |backend| {
             backend.launch(&path)?;
@@ -271,13 +292,13 @@ impl Controller {
                     self.updates.status = Status::Current;
                     self.updates.offered = None;
                 }
-                Ok(Outcome::Prepared(path)) if job == Job::Startup => {
-                    if internet && preferences.startup {
-                        self.updates.prepared = Some(path);
+                Ok(Outcome::Prepared(path)) => {
+                    let automatic = job == Job::Startup;
+                    if !automatic || (internet && preferences.startup) {
+                        self.updates.prepared = Some(PreparedInstall { path, automatic });
                         self.updates.status = Status::WaitingForIdle;
                     }
                 }
-                Ok(Outcome::Prepared(path)) => self.start_installer(path),
                 Ok(Outcome::Launched) => self.updates.status = Status::InstallerStarted,
                 Ok(Outcome::Pinned) => {
                     self.updates.pinned = true;
@@ -313,24 +334,33 @@ impl Controller {
             self.publish_updates();
             return;
         }
-        if self.updates.prepared.is_some()
-            && internet
-            && preferences.startup
-            && !self.in_voice()
-            && !self.calls.has_invitations()
-            && !self.file_jobs.picking_attachments()
-            && !self.room.as_ref().is_some_and(|room| {
-                room.sharing.busy_for_update() || room.transfers.busy_for_update()
-            })
-        {
-            if let Some(room) = &self.room {
-                let Some(pause) = room.connection.pause_uploads_if_idle() else {
-                    return;
-                };
-                self.updates.upload_pause = Some(pause);
+        if let Some(install) = &self.updates.prepared {
+            // An explicit restart still waits for accepted messages and edits
+            // from every room. Keep automatic installs out of ongoing calls.
+            if !self.history_ready_for_restart() {
+                return;
             }
-            if let Some(path) = self.updates.prepared.take() {
-                self.start_installer(path);
+            if install.automatic {
+                if !internet
+                    || !preferences.startup
+                    || self.in_voice()
+                    || self.calls.has_invitations()
+                    || self.file_jobs.picking_attachments()
+                    || self.room.as_ref().is_some_and(|room| {
+                        room.sharing.busy_for_update() || room.transfers.busy_for_update()
+                    })
+                {
+                    return;
+                }
+                if let Some(room) = &self.room {
+                    let Some(pause) = room.connection.pause_uploads_if_idle() else {
+                        return;
+                    };
+                    self.updates.upload_pause = Some(pause);
+                }
+            }
+            if let Some(install) = self.updates.prepared.take() {
+                self.start_installer(install.path);
                 if self.updates.job.is_none() {
                     self.updates.upload_pause = None;
                 }

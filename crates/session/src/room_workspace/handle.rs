@@ -112,6 +112,7 @@ impl DesktopRoomWorkspace {
                 drafts_need_write: false,
                 unread_pending: None,
                 file_jobs: files::FileJobs::default(),
+                retired_writes: Default::default(),
                 history,
                 attachment_files,
                 identity_store,

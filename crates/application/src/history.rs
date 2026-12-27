@@ -14,6 +14,15 @@ pub trait RetentionSettings {
     fn save_period(&self, period: RetentionPeriod) -> Result<(), HistoryError>;
 }
 
+/// All rooms share the same writer. A restart is safe only when it is idle.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryWriteState {
+    Idle,
+    Writing,
+    Retrying,
+    Full,
+}
+
 pub trait RoomHistory: Send + Sync {
     type Message;
     type Key;
@@ -31,7 +40,9 @@ pub trait RoomHistory: Send + Sync {
     /// Scan records in storage order without materializing the entire room.
     fn visit(&self, room: &str, consume: &mut dyn FnMut(Self::Record)) -> Result<(), HistoryError>;
 
-    fn has_pending_messages(&self, room: &str) -> bool;
+    fn write_state(&self) -> HistoryWriteState;
+    /// Make a final attempt on the session worker without waiting for the retry timer.
+    fn flush_pending_messages(&self) -> bool;
     fn message_is_pending(&self, room: &str, key: &Self::Key) -> bool;
 
     /// Record a message or queue an ordered retry. A committed write returns its offset.

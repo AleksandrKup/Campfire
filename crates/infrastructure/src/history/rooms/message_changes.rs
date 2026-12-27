@@ -18,7 +18,14 @@ use std::{
 
 pub enum SaveEvent<R: Reply> {
     Saved(Box<ChatMessage<R>>),
+    /// The current revision already covers this replay or stale change.
+    Unchanged,
     Failed(String),
+}
+
+pub(super) struct SavedChange<R: Reply> {
+    pub(super) message: ChatMessage<R>,
+    pub(super) changed: bool,
 }
 
 #[derive(Debug)]
@@ -32,8 +39,8 @@ impl std::error::Error for HistoryBusy {}
 
 fn save_with_retry<R: Reply>(
     cancelled: &AtomicBool,
-    mut save: impl FnMut() -> Result<ChatMessage<R>>,
-) -> Result<ChatMessage<R>> {
+    mut save: impl FnMut() -> Result<SavedChange<R>>,
+) -> Result<SavedChange<R>> {
     let mut delay = Duration::from_millis(100);
     loop {
         if cancelled.load(Ordering::Relaxed) {
@@ -73,7 +80,8 @@ impl<R: Reply> MessageChangeJob<R> {
                     save_change(&storage, &room_id, &author, &change, &stopped, || {}, || {})
                 });
                 let event = match result {
-                    Ok(message) => SaveEvent::Saved(Box::new(message)),
+                    Ok(saved) if saved.changed => SaveEvent::Saved(Box::new(saved.message)),
+                    Ok(_) => SaveEvent::Unchanged,
                     Err(error) => SaveEvent::Failed(format!(
                         "Не удалось сохранить изменение сообщения: {error:#}"
                     )),
@@ -126,10 +134,10 @@ fn save_change<R: Reply>(
     cancelled: &AtomicBool,
     before_commit: impl FnOnce(),
     before_replace: impl FnOnce(),
-) -> Result<ChatMessage<R>> {
+) -> Result<SavedChange<R>> {
     change.validate()?;
-    if let Some(message) = storage.revise_pending(room_id, author, change, cancelled)? {
-        return Ok(message);
+    if let Some(saved) = storage.revise_pending(room_id, author, change, cancelled)? {
+        return Ok(saved);
     }
     let mut saved: Option<ChatMessage<R>> = None;
     let result = rewrite_room(
@@ -190,7 +198,13 @@ fn save_change<R: Reply>(
     if matches!(result.kind, RewriteKind::Busy) {
         return Err(HistoryBusy.into());
     }
-    saved.ok_or_else(|| anyhow::anyhow!("Сообщение не найдено в сохранённой истории"))
+    // A missing record is still an error. For duplicate rows the whole rewrite
+    // determines whether anything changed, regardless of which row came last.
+    Ok(SavedChange {
+        message: saved
+            .ok_or_else(|| anyhow::anyhow!("Сообщение не найдено в сохранённой истории"))?,
+        changed: matches!(result.kind, RewriteKind::Committed),
+    })
 }
 
 #[cfg(feature = "test-support")]

@@ -444,6 +444,10 @@ impl Session {
             self.last_reported = Outgoing::Idle;
             publish(Event::Outgoing(Outgoing::Idle));
         }
+        if self.active.is_none() && self.monitors.contains_key(own_id) {
+            self.unwatch(own_id, connection, voice);
+            publish(Event::MonitorStopped(own_id.to_owned()));
+        }
         self.poll_player_errors(&mut publish);
         if now < self.next_sample {
             return;

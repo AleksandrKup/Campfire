@@ -131,7 +131,9 @@ impl Panel {
     pub(super) fn archive_changed(&mut self, room_id: &str) {
         let affected = self.scope.as_ref().is_some_and(|scope| match scope {
             Scope::Room(room) => room.id == room_id,
-            Scope::All(rooms) => rooms.iter().any(|room| room.id == room_id),
+            // The supplied room names are labels only. The worker searches
+            // every local journal, including ones no longer in the sidebar.
+            Scope::All(_) => true,
         });
         if affected {
             self.reset_results();
@@ -256,6 +258,9 @@ impl Panel {
     }
 
     pub(super) fn poll(&mut self) {
+        if !self.busy {
+            return;
+        }
         let Some(result) = self.port.poll() else {
             return;
         };
@@ -649,6 +654,49 @@ mod tests {
         fn cancel(&mut self) {
             self.cancellations.set(self.cancellations.get() + 1);
         }
+    }
+
+    #[test]
+    fn archive_revision_clears_the_open_result_and_context_but_keeps_filters() {
+        let cancellations = Rc::new(Cell::new(0));
+        let mut panel = Panel::new(Box::new(Search {
+            cancellations: cancellations.clone(),
+        }));
+        let _ = panel.open(Scope::All(Vec::new()));
+        panel.filters.text = "before".into();
+        panel.filters.author = "Author".into();
+        panel.busy = true;
+        panel.page = Some(Page {
+            matches: Vec::new(),
+            number: 1,
+            total: 1,
+            has_older: false,
+            skipped_lines: 0,
+            unavailable_files: 0,
+        });
+        panel.selection = Some(Selection {
+            index: 0,
+            body: chat_web::Formatted::parse("before"),
+            context: Some(Vec::new()),
+        });
+        let before = cancellations.get();
+        panel.archive_changed("not-in-the-sidebar");
+        assert_eq!(cancellations.get(), before + 1);
+        assert!(panel.selection.is_none() && panel.page.is_none() && !panel.is_busy());
+        assert_eq!(panel.filters.text, "before");
+        assert_eq!(panel.filters.author, "Author");
+
+        let _ = panel.open(Scope::Room(
+            campfire_application::chat::history_search::SearchRoom {
+                id: "this-room".into(),
+                name: "Room".into(),
+            },
+        ));
+        panel.busy = true;
+        panel.archive_changed("other-room");
+        assert!(panel.is_busy());
+        panel.archive_changed("this-room");
+        assert!(!panel.is_busy());
     }
 
     #[test]

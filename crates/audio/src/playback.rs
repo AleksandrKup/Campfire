@@ -31,6 +31,7 @@ pub(super) struct PlaybackChannel {
     pub(super) phase: f64,
     pub(super) rate: u32,
     pub(super) gain: f32,
+    pub(super) voice_source: Option<Arc<AtomicBool>>,
     pub(super) voice_playback: Option<VoicePlayback>,
     pub(super) screen_playback: Option<ScreenPlayback>,
 }
@@ -49,12 +50,19 @@ impl Default for PlaybackChannel {
             phase: 0.0,
             rate: VOICE_SAMPLE_RATE,
             gain: 1.0,
+            voice_source: None,
             voice_playback: None,
             screen_playback: None,
         }
     }
 }
 impl PlaybackChannel {
+    fn voice_source_active(&self) -> Option<bool> {
+        self.voice_source
+            .as_ref()
+            .map(|source| source.load(Ordering::Acquire))
+    }
+
     pub(super) fn set_gain(&mut self, gain: f32) {
         let was_muted = self.gain == 0.0;
         self.gain = if gain.is_finite() {
@@ -208,6 +216,12 @@ impl PlaybackChannel {
             }
             self.retired_sessions.push_back(previous);
         }
+        self.clear_decoded_media();
+        self.session = Some(session);
+        true
+    }
+
+    fn clear_decoded_media(&mut self) {
         self.samples.clear();
         self.current = [0.0; 2];
         self.voice_playback = None;
@@ -215,8 +229,6 @@ impl PlaybackChannel {
             screen.buffer = ScreenAudioBuffer::default();
         }
         self.phase = 0.0;
-        self.session = Some(session);
-        true
     }
 }
 pub(super) type Mixer = Arc<Mutex<HashMap<String, PlaybackChannel>>>;
@@ -226,6 +238,7 @@ type VoiceStatistics = HashMap<String, VoicePlayoutStatistics>;
 pub(super) struct MixerControl {
     pub(super) commands: Mutex<VecDeque<PlaybackChange>>,
     statistics: Mutex<Option<(Instant, VoiceStatistics)>>,
+    discard_media: AtomicBool,
 }
 
 pub(super) enum PlaybackChange {
@@ -272,8 +285,8 @@ impl MixerControl {
             }),
             ResetVoice => pending.retain(|old| !matches!(old, ResetVoice)),
             RetainVoice(peers) => {
-                // Voice channels are inserted from the inbox only after this
-                // batch has run. Multiple filters therefore compose by intersection.
+                // Intersect filters for pre-existing channels. A newer inbox can
+                // already have reached the mixer while this queue was busy.
                 if let Some(RetainVoice(previous)) = pending.iter_mut().find(|old| matches!(old, RetainVoice(_))) {
                     previous.retain(|peer| peers.contains(peer));
                     return;
@@ -301,8 +314,54 @@ impl MixerControl {
         );
     }
 
+    pub(super) fn start_replacement(
+        &self,
+        previous_failed: bool,
+        voice: &super::voice_inbox::VoiceInbox,
+        screens: &Mutex<HashMap<String, Arc<ScreenAudioInput>>>,
+        start: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        // A driver can run the first output callback before play() returns.
+        // A normal device switch has no outage and should preserve playout.
+        if previous_failed {
+            self.discard_playback(voice, screens);
+        }
+        start()
+    }
+
+    // Keep an edge separate from the current mute state. A quick mute/unmute
+    // may happen entirely between two output callbacks. Only clear packets
+    // already queued here, so newly arrived sound survives the next callback.
+    pub(super) fn discard_playback(
+        &self,
+        voice: &super::voice_inbox::VoiceInbox,
+        screens: &Mutex<HashMap<String, Arc<ScreenAudioInput>>>,
+    ) {
+        voice.discard_pending();
+        for screen in screens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+        {
+            screen.clear();
+        }
+        self.discard_media.store(true, Ordering::Release);
+    }
+
     fn apply(&self, channels: &mut HashMap<String, PlaybackChannel>) {
+        // A busy volume control must never postpone a requested flush.
+        if self.discard_media.load(Ordering::Acquire)
+            && self.discard_media.swap(false, Ordering::AcqRel)
+        {
+            for (name, channel) in channels.iter_mut() {
+                if !name.starts_with("__") {
+                    channel.clear_decoded_media();
+                }
+            }
+        }
         let Ok(mut pending) = self.commands.try_lock() else {
+            // A busy control queue must not let a departed speaker play on.
+            channels.retain(|_, channel| channel.voice_source_active() != Some(false));
             return;
         };
         let changes = std::mem::take(&mut *pending);
@@ -336,7 +395,13 @@ impl MixerControl {
                     }
                 }
                 PlaybackChange::RemovePeer(peer) => {
-                    channels.remove(&peer);
+                    if channels
+                        .get(&peer)
+                        .and_then(PlaybackChannel::voice_source_active)
+                        != Some(true)
+                    {
+                        channels.remove(&peer);
+                    }
                     channels.remove(&format!("screen:{peer}"));
                 }
                 PlaybackChange::ResetVoice => reset_voice_channels(channels),
@@ -392,14 +457,21 @@ pub(super) fn retain_voice_channels(
     channels: &mut HashMap<String, PlaybackChannel>,
     peers: &HashSet<String>,
 ) {
-    channels.retain(|name, _| {
-        name.starts_with("screen:") || name.starts_with("__") || peers.contains(name)
+    channels.retain(|name, channel| {
+        name.starts_with("screen:")
+            || name.starts_with("__")
+            || channel
+                .voice_source_active()
+                .unwrap_or_else(|| peers.contains(name))
     });
 }
 
 pub(super) fn reset_voice_channels(channels: &mut HashMap<String, PlaybackChannel>) {
     for (name, channel) in channels {
-        if !name.starts_with("screen:") && !name.starts_with("__") {
+        if !name.starts_with("screen:")
+            && !name.starts_with("__")
+            && channel.voice_source_active() != Some(true)
+        {
             *channel = PlaybackChannel {
                 gain: channel.gain,
                 ..Default::default()
@@ -457,7 +529,7 @@ impl OutputMixer {
             }
             return;
         };
-        let deafened = self.deafened.load(Ordering::Relaxed);
+        let deafened = self.deafened.load(Ordering::Acquire);
         self.control.apply(&mut voices);
         self.voice_inbox
             .drain(&mut voices, &mut self.pending_voice_batch, deafened);
@@ -514,10 +586,12 @@ impl Audio {
     }
 
     pub fn receive_with_volume(&self, peer: String, packet: &Bytes, volume_percent: u16) {
-        if self.deafened.load(Ordering::Relaxed) {
+        let generation = self.voice_inbox.generation();
+        if self.deafened.load(Ordering::Acquire) {
             return;
         }
-        self.voice_inbox.receive(peer, packet, volume_percent);
+        self.voice_inbox
+            .receive_in_generation(peer, packet, volume_percent, generation);
     }
     pub fn watch_screen_audio(&self, peer: &str, volume: f32) -> Weak<ScreenAudioInput> {
         let mut inputs = self.screen_inputs.lock().unwrap();

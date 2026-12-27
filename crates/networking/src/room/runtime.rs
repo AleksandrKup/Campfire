@@ -3,8 +3,7 @@ use super::discovery::PeerDirectory;
 use super::protocol::RoomMessage;
 use super::voice;
 use super::{
-    ALPN, Command, Event, InternalRoomEvent, Invite, Member, Presence, RoomChannels, random_id,
-    timestamp,
+    ALPN, Command, Event, InternalRoomEvent, Invite, Member, Presence, RoomChannels, timestamp,
 };
 use crate::call_states::{CallOutcome, CallSignal};
 use crate::chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES};
@@ -47,15 +46,98 @@ fn room_members(own: &Member, peers: &ConnectedPeers) -> Vec<Member> {
         .collect()
 }
 
-fn send_own_presence(own: &Member, peers: &ConnectedPeers) -> bool {
-    let mut retry = false;
-    for (_, _, sender) in peers.values() {
-        retry |= matches!(
-            sender.try_send(RoomMessage::Presence(own.presence.update_without_visit())),
-            Err(mpsc::error::TrySendError::Full(_))
-        );
+fn publish_audience(
+    pressure: &crate::video_wire::VideoSendPressure,
+    own: &Member,
+    peers: &ConnectedPeers,
+    viewers: &BTreeMap<String, iroh::EndpointId>,
+) {
+    let compatible = own.presence.hevc_decode
+        && viewers.keys().all(|id| {
+            peers
+                .get(id)
+                .is_some_and(|(member, _, _)| member.presence.hevc_decode)
+        });
+    pressure.set_audience(viewers.len(), compatible);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresenceRetry {
+    Latest,
+    ShareStopped,
+}
+
+#[derive(Default)]
+struct PresenceDelivery {
+    pending: BTreeMap<String, PresenceRetry>,
+}
+
+impl PresenceDelivery {
+    fn send_to(&mut self, peer: &str, sender: &mpsc::Sender<RoomMessage>, latest: &Presence) {
+        use mpsc::error::TrySendError;
+        // A stop releases every subscription. One congested viewer must see
+        // that edge before the next start, even with a one-slot control queue.
+        if latest.sharing && self.pending.get(peer) == Some(&PresenceRetry::ShareStopped) {
+            match sender.try_reserve() {
+                Ok(slot) => {
+                    // Keep the latest voice route and profile while reporting
+                    // the interrupted stream. Never replay a stale voice epoch.
+                    let stopped = Presence {
+                        sharing: false,
+                        system_audio: false,
+                        stream_viewers: Vec::new(),
+                        stream_capture_target_fps: None,
+                        stream_target_bps: None,
+                        stream_encoded_bps: None,
+                        stream_encoded_fps: None,
+                        stream_captured_fps: None,
+                        stream_source_stages: None,
+                        stream_pressure: None,
+                        ..latest.update_without_visit()
+                    };
+                    slot.send(RoomMessage::Presence(stopped));
+                }
+                Err(TrySendError::Full(_)) => return,
+                Err(TrySendError::Closed(_)) => {
+                    self.pending.remove(peer);
+                    return;
+                }
+            }
+        }
+        match sender.try_reserve() {
+            Ok(slot) => {
+                slot.send(RoomMessage::Presence(latest.update_without_visit()));
+                self.pending.remove(peer);
+            }
+            Err(TrySendError::Full(_)) => {
+                let retry = if latest.sharing {
+                    PresenceRetry::Latest
+                } else {
+                    PresenceRetry::ShareStopped
+                };
+                self.pending.insert(peer.to_owned(), retry);
+            }
+            Err(TrySendError::Closed(_)) => {
+                self.pending.remove(peer);
+            }
+        }
     }
-    retry
+
+    fn broadcast(&mut self, own: &Member, peers: &ConnectedPeers) {
+        for (peer, (_, _, sender)) in peers {
+            self.send_to(peer, sender, &own.presence);
+        }
+    }
+
+    fn retry(&mut self, own: &Member, peers: &ConnectedPeers) {
+        if !self.pending.is_empty() {
+            for (peer, (_, _, sender)) in peers {
+                if self.pending.contains_key(peer) {
+                    self.send_to(peer, sender, &own.presence);
+                }
+            }
+        }
+    }
 }
 
 fn contact_needs_retry(sender: &mpsc::Sender<RoomMessage>, address: &iroh::EndpointAddr) -> bool {
@@ -81,6 +163,38 @@ fn watch_update_needs_retry(peers: &ConnectedPeers, peer: &str, enabled: bool) -
             Err(mpsc::error::TrySendError::Full(_))
         )
     })
+}
+
+fn restore_watch(
+    pending: &mut BTreeMap<String, bool>,
+    peer: &str,
+    sender: &mpsc::Sender<RoomMessage>,
+    watching: bool,
+) {
+    // The old link may have closed before delivering an unsubscribe. Confirm
+    // both states, replacing any outstanding retry for that link.
+    if matches!(
+        sender.try_send(RoomMessage::Watch(watching)),
+        Err(mpsc::error::TrySendError::Full(_))
+    ) {
+        pending.insert(peer.to_owned(), watching);
+    } else {
+        pending.remove(peer);
+    }
+}
+
+fn remove_previous_visit_viewer(
+    viewers: &mut BTreeMap<String, iroh::EndpointId>,
+    publisher: &mut Presence,
+    peer: &str,
+    previous: Option<&Presence>,
+    current: &Presence,
+) -> bool {
+    // Keep an active monitor through a transport change within the same visit.
+    // A restarted client must subscribe before it affects the audience or codec.
+    previous.is_some_and(|previous| previous.visit != current.visit)
+        && viewers.remove(peer).is_some()
+        && publisher.update_stream_viewers(viewers.values().copied())
 }
 
 pub(super) async fn run_room_service(
@@ -248,7 +362,7 @@ pub(super) async fn run_room_service(
     }
     let mut viewers = BTreeMap::new();
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
-    let mut presence_needs_retry = false;
+    let mut presence_delivery = PresenceDelivery::default();
     let mut pending_contacts = HashSet::new();
     let mut pending_own_addresses = HashSet::new();
     let chats = settings
@@ -258,7 +372,7 @@ pub(super) async fn run_room_service(
     let mut file_transfers = attachments::FileTransfers::restore(
         attachment_files,
         uploads,
-        history,
+        history.clone(),
         chats,
         invite.room_id(),
         own_id.clone(),
@@ -394,15 +508,6 @@ pub(super) async fn run_room_service(
         }));
     loop {
         // Missing capability (including older clients) is conservatively H.264.
-        video_send_pressure.set_hevc_compatible(
-            own.presence.hevc_decode
-                && !viewers.is_empty()
-                && viewers.keys().all(|id| {
-                    peers
-                        .get(id)
-                        .is_some_and(|(member, _, _)| member.presence.hevc_decode)
-                }),
-        );
         tokio::select! {
             _ = shutdown.changed() => break,
             changed = contact_address.changed() => {
@@ -420,7 +525,7 @@ pub(super) async fn run_room_service(
             changed = voice_changes.changed() => {
                 if changed.is_err() { break; }
                 own.presence.set_voice_route(*voice_changes.borrow_and_update());
-                presence_needs_retry = send_own_presence(&own, &peers);
+                presence_delivery.broadcast(&own, &peers);
                 let _ = events.send(Event::Members(room_members(&own, &peers))).await;
             }
             _ = connection_status_tick.tick() => {
@@ -444,9 +549,7 @@ pub(super) async fn run_room_service(
                 pending_own_addresses.retain(|id| {
                     peers.get(id).is_some_and(|(_, _, sender)| own_address_needs_retry(sender, &own))
                 });
-                if presence_needs_retry {
-                    presence_needs_retry = send_own_presence(&own, &peers);
-                }
+                presence_delivery.retry(&own, &peers);
                 if let Err(error) = admission.refresh_own_permit() { let _ = events.send(Event::Status(policy_notice(&error))).await; }
                 connection_samplers.retain(|id, _| peers.contains_key(id));
                 let status = peers.iter().map(|(id, (_, connection, _))| {
@@ -477,7 +580,7 @@ pub(super) async fn run_room_service(
                 Some(Command::AdmissionDecision { id, allow }) => {
                     if let Some((_, decision)) = pending_admissions.remove(&id) { let _ = decision.send(allow); }
                 }
-                Some(Command::Text { channel, mut text, media, reply_to }) => {
+                Some(Command::Text { id, channel, mut text, media, reply_to }) => {
                     if text.len() > MAX_CHAT_MESSAGE_BYTES {
                         let _ = events.send(Event::Status(Notice::MessageTooLong)).await;
                         continue;
@@ -490,7 +593,7 @@ pub(super) async fn run_room_service(
                         attachments: Vec::new(),
                         channel,
                         revision: None,
-                        id: random_id(),
+                        id,
                         author: own_id.clone(),
                         name: own.name.clone(),
                         text,
@@ -564,11 +667,11 @@ pub(super) async fn run_room_service(
                     if own.presence.sharing && !presence.sharing {
                         viewers.clear();
                         screen_egress.clear_viewers();
-                        video_send_pressure.set_viewers(0);
                     }
                     presence.update_stream_viewers(viewers.values().copied());
                     own.presence = presence;
-                    presence_needs_retry = send_own_presence(&own, &peers);
+                    publish_audience(&video_send_pressure, &own, &peers, &viewers);
+                    presence_delivery.broadcast(&own, &peers);
                     let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                 }
                 Some(Command::SetAvatar(avatar)) => {
@@ -576,7 +679,7 @@ pub(super) async fn run_room_service(
                     if own.presence.avatar_digest != digest {
                         own_avatar = avatar;
                         own.presence.avatar_digest = digest;
-                        presence_needs_retry = send_own_presence(&own, &peers);
+                        presence_delivery.broadcast(&own, &peers);
                         let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                     }
                 }
@@ -907,7 +1010,7 @@ pub(super) async fn run_room_service(
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
                     // Start reading control messages only for the connection kept in the roster.
-                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted) {
+                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted, history.clone()) {
                         continue;
                     }
                     if first_automatic_entry
@@ -939,6 +1042,13 @@ pub(super) async fn run_room_service(
                         id.clone(),
                         move |peer| video_subscription.is_watching(peer),
                         move |peer, packet| incoming_screen.deliver(peer, packet),
+                    );
+                    let audience_changed = remove_previous_visit_viewer(
+                        &mut viewers,
+                        &mut own.presence,
+                        &id,
+                        peers.get(&id).map(|(previous, _, _)| &previous.presence),
+                        &member.presence,
                     );
                     screen_egress.insert(id.clone(), connection.clone(), video_sender, viewers.contains_key(&id));
                     let audio_connection = connection.clone();
@@ -976,7 +1086,9 @@ pub(super) async fn run_room_service(
                             }
                         }
                     });
-                    let _ = sender.try_send(RoomMessage::Presence(own.presence.update_without_visit()));
+                    if !audience_changed {
+                        presence_delivery.send_to(&id, &sender, &own.presence);
+                    }
                     if let Some(address) = &own.contact {
                         if contact_needs_retry(&sender, address) {
                             pending_contacts.insert(id.clone());
@@ -1000,7 +1112,19 @@ pub(super) async fn run_room_service(
                     if member.address.id == invite.host.id {
                         clock_warning_shown = false;
                     }
+                    if member.presence.sharing || peers.contains_key(&id) {
+                        restore_watch(
+                            &mut pending_watch_updates,
+                            &id,
+                            &sender,
+                            member.presence.sharing && screen_events.has_subscriber(&id),
+                        );
+                    }
                     peers.insert(id, (member, connection, sender));
+                    publish_audience(&video_send_pressure, &own, &peers, &viewers);
+                    if audience_changed {
+                        presence_delivery.broadcast(&own, &peers);
+                    }
                     last_sent_roster = None;
                     creator_roster_pending = !is_host;
                     DiscoveryConnector { endpoint: &endpoint, own: &own, internal: &internal, admission: &admission }
@@ -1045,9 +1169,9 @@ pub(super) async fn run_room_service(
                     } else {
                         viewers.remove(&id);
                     }
-                    video_send_pressure.set_viewers(viewers.len());
+                    publish_audience(&video_send_pressure, &own, &peers, &viewers);
                     if own.presence.update_stream_viewers(viewers.values().copied()) {
-                        presence_needs_retry = send_own_presence(&own, &peers);
+                        presence_delivery.broadcast(&own, &peers);
                         let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                     }
                 }
@@ -1062,7 +1186,11 @@ pub(super) async fn run_room_service(
                             member.name.clone_from(name);
                         }
                         presence.visit = member.presence.visit;
+                        let changed = member.presence.hevc_decode != presence.hevc_decode;
                         member.presence = presence;
+                        if changed && viewers.contains_key(&id) {
+                            publish_audience(&video_send_pressure, &own, &peers, &viewers);
+                        }
                     }
                     let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                 }
@@ -1105,8 +1233,9 @@ pub(super) async fn run_room_service(
                         continue;
                     }
                     viewers.remove(&id);
-                    video_send_pressure.set_viewers(viewers.len());
+                    publish_audience(&video_send_pressure, &own, &peers, &viewers);
                     pending_watch_updates.remove(&id);
+                    presence_delivery.pending.remove(&id);
                     screen_egress.remove(&id);
                     if peers.remove(&id).is_some() {
                         last_sent_roster = None;
@@ -1118,7 +1247,7 @@ pub(super) async fn run_room_service(
                         voice_gates.remove(&id);
                         voice_egress.remove(&id);
                         if own.presence.update_stream_viewers(viewers.values().copied()) {
-                            presence_needs_retry = send_own_presence(&own, &peers);
+                            presence_delivery.broadcast(&own, &peers);
                         }
                         let members = room_members(&own, &peers);
                         let _ = events.send(Event::Members(members.clone())).await;
@@ -1284,3 +1413,106 @@ pub(super) async fn run_room_service(
 }
 #[cfg(feature = "test-support")]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    fn next_presence(receiver: &mut mpsc::Receiver<RoomMessage>) -> Presence {
+        let Ok(RoomMessage::Presence(presence)) = receiver.try_recv() else {
+            panic!("expected a presence update");
+        };
+        presence
+    }
+
+    #[test]
+    fn congested_viewer_observes_stop_before_restart_without_delaying_other_viewers() {
+        let mut delivery = PresenceDelivery::default();
+        let (slow, mut queued) = mpsc::channel(1);
+        let (fast, mut available) = mpsc::channel(2);
+        slow.try_send(RoomMessage::Watch(true)).unwrap();
+        let stopped = Presence::default();
+        let mut restarted = Presence {
+            sharing: true,
+            system_audio: true,
+            muted: true,
+            voice: true,
+            voice_channel: Some(crate::voice_channels::VoiceChannel::General),
+            voice_epoch: 7,
+            ..Default::default()
+        };
+        for presence in [&stopped, &restarted] {
+            delivery.send_to("slow", &slow, presence);
+            delivery.send_to("fast", &fast, presence);
+        }
+        assert_eq!(next_presence(&mut available), stopped);
+        assert_eq!(next_presence(&mut available), restarted);
+        assert!(matches!(queued.try_recv(), Ok(RoomMessage::Watch(true))));
+        delivery.send_to("slow", &slow, &restarted);
+        let interrupted = next_presence(&mut queued);
+        assert!(!interrupted.sharing && !interrupted.system_audio);
+        assert!(interrupted.muted);
+        assert_eq!(interrupted.voice_route(), restarted.voice_route());
+        assert_eq!(delivery.pending.len(), 1);
+        restarted.muted = false;
+        delivery.send_to("slow", &slow, &restarted);
+        assert_eq!(next_presence(&mut queued), restarted);
+        assert!(delivery.pending.is_empty());
+        assert!(available.try_recv().is_err());
+    }
+
+    #[test]
+    fn new_visit_drops_only_the_restarted_viewer_before_codec_selection() {
+        let first = iroh::SecretKey::generate().public();
+        let second = iroh::SecretKey::generate().public();
+        let mut viewers = BTreeMap::from([("first".into(), first), ("second".into(), second)]);
+        let mut publisher = Presence {
+            sharing: true,
+            ..Default::default()
+        };
+        publisher.update_stream_viewers(viewers.values().copied());
+        let visit = super::super::continuity::Visit::fresh();
+        let previous = Presence {
+            visit: Some(visit),
+            ..Default::default()
+        };
+        assert!(!remove_previous_visit_viewer(
+            &mut viewers,
+            &mut publisher,
+            "first",
+            Some(&previous),
+            &previous,
+        ));
+        assert_eq!(viewers.len(), 2);
+        let replacement = Presence {
+            visit: Some(visit.next()),
+            ..Default::default()
+        };
+        assert!(remove_previous_visit_viewer(
+            &mut viewers,
+            &mut publisher,
+            "first",
+            Some(&previous),
+            &replacement,
+        ));
+        assert_eq!(viewers.len(), 1);
+        assert_eq!(publisher.stream_viewers, [second]);
+    }
+
+    #[test]
+    fn replacement_confirms_unwatch_and_replaces_outdated_watch_retry() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut pending = BTreeMap::new();
+        sender.try_send(RoomMessage::Watch(true)).unwrap();
+        restore_watch(&mut pending, "publisher", &sender, true);
+        assert_eq!(pending.get("publisher"), Some(&true));
+        restore_watch(&mut pending, "publisher", &sender, false);
+        assert_eq!(pending.get("publisher"), Some(&false));
+        assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(true))));
+        restore_watch(&mut pending, "publisher", &sender, false);
+        assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(false))));
+        assert!(pending.is_empty());
+        restore_watch(&mut pending, "publisher", &sender, true);
+        assert!(matches!(receiver.try_recv(), Ok(RoomMessage::Watch(true))));
+    }
+}

@@ -184,6 +184,10 @@ impl Panel {
         self.preview
     }
 
+    pub(super) fn is_visible(&self) -> bool {
+        self.ready && self.visible
+    }
+
     pub(super) fn needs_poll(&self) -> bool {
         self.saving || self.save_after.is_some()
     }
@@ -641,8 +645,8 @@ fn virtual_key(key: &Key, physical_key: keyboard::key::Physical) -> Option<u16> 
     }
 }
 
-pub(super) fn window_events(id: Option<window::Id>) -> Subscription<Message> {
-    let Some(overlay) = id else {
+pub(super) fn window_events(panel: &Panel) -> Subscription<Message> {
+    let Some(overlay) = panel.id else {
         return Subscription::none();
     };
     let events = iced::event::listen_with(|event, _, id| match event {
@@ -653,15 +657,14 @@ pub(super) fn window_events(id: Option<window::Id>) -> Subscription<Message> {
     .with(overlay)
     .filter_map(|(overlay, (id, action))| (overlay == id).then_some(Message::Overlay(action)));
     #[cfg(target_os = "linux")]
-    {
-        Subscription::batch([
+    if panel.is_visible() {
+        return Subscription::batch([
             events,
             iced::time::every(Duration::from_secs(2))
                 .with(overlay)
                 .map(|(id, _)| Message::Overlay(Action::CheckBounds(id))),
-        ])
+        ]);
     }
-    #[cfg(not(target_os = "linux"))]
     events
 }
 

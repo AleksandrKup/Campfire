@@ -39,7 +39,7 @@ pub(super) fn subscriptions<Workspace: RoomWorkspace, Exporter>(
             })
         }),
         game_overlay::focused_events(state),
-        game_overlay::window_events(state.overlay.id),
+        game_overlay::window_events(&state.overlay),
         if let Some(signal) = state.live_video.repaint_signal() {
             Subscription::run_with(Events(signal), |events| {
                 stream::unfold(events.clone(), |events| async {

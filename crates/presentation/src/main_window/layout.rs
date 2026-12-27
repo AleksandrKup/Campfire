@@ -1,3 +1,5 @@
+mod visibility;
+
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
     chat_actions, contacts, game_overlay, history_search, navigation, panel_focus, profile_card,
@@ -100,6 +102,22 @@ fn animate_scene(
 }
 
 pub(super) fn window_view<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Element<'_, Message> {
+    // Iced rebuilds every open window on application messages, including
+    // windows hidden by the tray or kept around for an overlay shortcut.
+    let hidden = if state.window == Some(id) {
+        state.tray_visibility.is_hidden()
+    } else if state.overlay.id == Some(id) {
+        !state.overlay.is_visible()
+    } else {
+        return visible_window(state, id);
+    };
+    visibility::view(hidden, || visible_window(state, id))
+}
+
+fn visible_window<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Element<'_, Message> {

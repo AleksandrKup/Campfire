@@ -321,6 +321,7 @@ pub(crate) fn signed_admission_forms_a_mesh_and_cannot_be_bypassed_via_a_neighbo
     first
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "signed mesh still works".into(),
             media: None,

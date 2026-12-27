@@ -74,7 +74,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     .as_ref()
                     .is_some_and(|room| room.session_id == session)
                 {
-                    self.quality = snapshot;
+                    self.quality.replace(snapshot);
                 }
             }
             RoomEvent::Unread(room) => {
@@ -217,6 +217,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 self.apply_chat_message(message, super::timeline::Arrival::Received)
             }
             RoomEvent::MessageChanged(message) => {
+                if let Some(room) = &self.room {
+                    self.history_search.archive_changed(&room.id);
+                }
                 self.apply_chat_message(message, super::timeline::Arrival::Revision)
             }
             RoomEvent::Timeline { request, result } => {

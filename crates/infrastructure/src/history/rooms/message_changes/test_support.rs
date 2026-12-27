@@ -39,10 +39,11 @@ pub fn grouped_caption_edits_and_deletion_survive_a_history_rewrite(fixtures: &P
     .unwrap();
     let cancelled = AtomicBool::new(false);
     let edited = save_change(storage, room, "author", &edit, &cancelled, || {}, || {}).unwrap();
+    assert!(edited.changed);
     let loaded = storage.load(room).unwrap();
     assert_eq!(loaded[0].message.attachments, original.attachments);
     assert!(loaded[0].message.text.is_empty());
-    let deletion = new_message_change(&edited, "author", MessageOperation::Delete).unwrap();
+    let deletion = new_message_change(&edited.message, "author", MessageOperation::Delete).unwrap();
     save_change(storage, room, "author", &deletion, &cancelled, || {}, || {}).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(
@@ -180,8 +181,11 @@ pub fn an_incoming_deletion_retries_rewrite_or_append_conflicts_without_changing
         })
         .unwrap();
         assert_eq!(attempts, 2);
-        assert!(saved.is_deleted());
-        assert_eq!(saved.revision.as_ref().unwrap().version, deletion.version);
+        assert!(saved.changed && saved.message.is_deleted());
+        assert_eq!(
+            saved.message.revision.as_ref().unwrap().version,
+            deletion.version
+        );
         let restored = fixture.storage.load(&fixture.room).unwrap();
         let restored = restored
             .iter()
@@ -274,6 +278,8 @@ pub fn edits_preserve_other_authors_receipts_unknown_fields_and_concurrent_appen
         || {},
     )
     .unwrap();
+    assert!(saved.changed);
+    let saved = saved.message;
     assert_eq!(saved.text, "Новая версия");
     let loaded = fixture.storage.load(&fixture.room).unwrap();
     assert_eq!(loaded.len(), 3);
@@ -360,6 +366,8 @@ pub fn another_rewrite_and_cancellation_cannot_commit_a_stale_edit(fixtures: &Pa
         || {},
     )
     .unwrap();
+    assert!(!unchanged.changed);
+    let unchanged = unchanged.message;
     assert_eq!(unchanged.text, "Новая");
     for late_cancel in [false, true] {
         let before = fs::read(fixture.path()).unwrap();

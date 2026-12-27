@@ -6,8 +6,8 @@ use super::appearance;
 use crate::localization::tr;
 use campfire_application::{
     chat::web::{
-        ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayingVideo, VideoId, VideoPreview,
-        WebError, WebLink,
+        ChatWeb, PlayerBounds, PlayerLayout, PlayerPage, PlayerProbe, PlayingVideo, VideoId,
+        VideoPreview, WebError, WebLink,
     },
     profile::Language,
 };
@@ -35,7 +35,8 @@ pub(super) enum Action {
     ),
     Place(u64, PlayerBounds),
     OwnerScale(window::Id, f32),
-    Poll,
+    Poll(u64),
+    Stopped(u64, Result<(), WebError>),
     CheckOwner(window::Id),
     OwnerMinimized(u64),
     Close,
@@ -46,10 +47,32 @@ struct Card {
     channel: String,
     cover: Option<image::Handle>,
 }
+#[derive(Clone)]
+struct Probe {
+    generation: u64,
+    read: PlayerProbe,
+}
+
+impl std::hash::Hash for Probe {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.generation);
+        std::ptr::hash(Arc::as_ptr(&self.read), state);
+    }
+}
+
+impl Probe {
+    fn check(&self) -> Option<Action> {
+        match (self.read)() {
+            Ok(true) => None,
+            result => Some(Action::Stopped(self.generation, result.map(|_| ()))),
+        }
+    }
+}
+
 enum Player {
     Preparing,
     WaitingForBounds(Arc<dyn PlayerPage>),
-    Playing(Box<dyn PlayingVideo>, PlayerLayout),
+    Playing(Box<dyn PlayingVideo>, PlayerLayout, Option<PlayerProbe>),
     Failed(WebError),
 }
 
@@ -81,10 +104,23 @@ impl Panel {
         self.player.is_some()
     }
     pub(super) fn subscription(&self, owner: Option<window::Id>) -> Subscription<Action> {
-        if !matches!(self.player, Some(Player::Playing(..))) {
+        let Some(Player::Playing(_, _, probe)) = &self.player else {
             return Subscription::none();
-        }
-        let pump = time::every(Duration::from_millis(16)).map(|_| Action::Poll);
+        };
+        let clock = time::every(Duration::from_millis(16));
+        let generation = self.generation;
+        let pump = match probe {
+            Some(read) => clock
+                .with(Probe {
+                    generation,
+                    read: read.clone(),
+                })
+                .filter_map(|(probe, _)| probe.check()),
+            // GTK iteration must run on its owning thread.
+            None => clock
+                .with(generation)
+                .map(|(generation, _)| Action::Poll(generation)),
+        };
         match owner {
             Some(owner) => Subscription::batch([
                 pump,
@@ -202,7 +238,7 @@ impl Panel {
                     Some(Player::WaitingForBounds(page)) => {
                         self.player = Some(start(page.clone(), PlayerLayout::Embedded, bounds));
                     }
-                    Some(Player::Playing(view, PlayerLayout::Embedded)) => {
+                    Some(Player::Playing(view, PlayerLayout::Embedded, _)) => {
                         if let Err(error) = view.place(bounds) {
                             self.player = Some(Player::Failed(error));
                         }
@@ -215,8 +251,8 @@ impl Panel {
             | Action::Bound(..)
             | Action::Place(..)
             | Action::OwnerScale(..) => {}
-            Action::Poll => {
-                if let Some(Player::Playing(view, _)) = &mut self.player {
+            Action::Poll(generation) if generation == self.generation => {
+                if let Some(Player::Playing(view, _, None)) = &mut self.player {
                     match view.poll() {
                         Ok(true) => {}
                         Ok(false) => self.close(),
@@ -224,6 +260,16 @@ impl Panel {
                     }
                 }
             }
+            Action::Stopped(generation, result)
+                if generation == self.generation
+                    && matches!(self.player, Some(Player::Playing(..))) =>
+            {
+                match result {
+                    Ok(()) => self.close(),
+                    Err(error) => self.player = Some(Player::Failed(error)),
+                }
+            }
+            Action::Stopped(..) | Action::Poll(_) => {}
             Action::CheckOwner(owner) => {
                 let generation = self.generation;
                 return window::is_minimized(owner).then(move |minimized| {
@@ -338,7 +384,7 @@ impl Panel {
             Player::Failed(WebError::Browser) => body = body.push(text(tr!(iced_chat_link_failed))),
             Player::Failed(_) => body = body.push(text(tr!(youtube_player_unavailable))),
             Player::Preparing => body = body.push(text(tr!(iced_youtube_loading))),
-            Player::WaitingForBounds(_) | Player::Playing(_, PlayerLayout::Embedded) => {
+            Player::WaitingForBounds(_) | Player::Playing(_, PlayerLayout::Embedded, _) => {
                 body = body.push(surface::surface(self.generation, self.system_scale * zoom));
                 return Some(
                     container(body)
@@ -351,7 +397,7 @@ impl Panel {
                         .into(),
                 );
             }
-            Player::Playing(_, PlayerLayout::SeparateWindow) => {}
+            Player::Playing(_, PlayerLayout::SeparateWindow, _) => {}
         }
         Some(
             container(body)
@@ -365,7 +411,27 @@ impl Panel {
 
 fn start(page: Arc<dyn PlayerPage>, layout: PlayerLayout, bounds: PlayerBounds) -> Player {
     match page.show(bounds) {
-        Ok(view) => Player::Playing(view, layout),
+        Ok(view) => {
+            let probe = view.background_probe();
+            Player::Playing(view, layout, probe)
+        }
         Err(error) => Player::Failed(error),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn unchanged_playback_does_not_send_window_events() {
+    let mut probe = Probe {
+        generation: 7,
+        read: Arc::new(|| Ok(true)),
+    };
+    assert!((0..600).all(|_| probe.check().is_none()));
+    probe.read = Arc::new(|| Ok(false));
+    assert!(matches!(probe.check(), Some(Action::Stopped(7, Ok(())))));
+    probe.read = Arc::new(|| Err(WebError::Player));
+    assert!(matches!(
+        probe.check(),
+        Some(Action::Stopped(7, Err(WebError::Player)))
+    ));
 }

@@ -116,6 +116,7 @@ pub(crate) fn real_quic_shares_pins_with_late_joiners_and_rejects_changes_from_a
     guest
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Общее закрепление".into(),
             media: None,

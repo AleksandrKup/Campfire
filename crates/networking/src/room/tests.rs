@@ -10,6 +10,7 @@ use super::*;
 
 fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
+        id: crate::identifiers::random_id(),
         channel: crate::chat::channels::TextChannel::General,
         text: text.into(),
         media: None,
@@ -494,6 +495,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
     );
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: TextChannel::Games,
             text: "Game channel".into(),
             media: None,
@@ -519,6 +521,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
         .unwrap();
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: TextChannel::General,
             text: "Switched back".into(),
             media: None,
@@ -1032,6 +1035,7 @@ pub(crate) fn sticker_reaches_a_second_peer_without_installing_the_pack() {
     let fallback = crate::chat::media::legacy_fallback(&sticker);
     host.commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: String::new(),
             media: Some(sticker.clone()),
@@ -1144,6 +1148,7 @@ pub(crate) fn a_reply_keeps_the_original_author_and_message_id_across_local_peer
     guest
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: "Ответ".into(),
             media: None,

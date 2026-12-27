@@ -280,13 +280,14 @@ impl Audio {
         let deafened = self.deafened.clone();
         let volumes = self.voice_volumes.clone();
         move |peer, packet| {
-            if deafened.load(Ordering::Relaxed) {
+            let generation = inbox.generation();
+            if deafened.load(Ordering::Acquire) {
                 return;
             }
             // Keep a volume change ordered with its pending-inbox reset.
             let volumes = volumes.lock().unwrap_or_else(|error| error.into_inner());
             let volume = volumes.get(&peer).copied().unwrap_or(100);
-            inbox.receive(peer, &packet, volume);
+            inbox.receive_in_generation(peer, &packet, volume, generation);
         }
     }
 
@@ -308,7 +309,12 @@ impl Audio {
         )?;
         self.output.pause();
         self.echo_reference.clear();
-        if let Err(error) = replacement.start() {
+        if let Err(error) = self.playback_control.start_replacement(
+            self.output.health.failed(),
+            &self.voice_inbox,
+            &self.screen_inputs,
+            || replacement.start(),
+        ) {
             if let Err(rollback) = self.output.start() {
                 return Err(error.context(format!(
                     "Не удалось восстановить прежнее устройство: {rollback}"
@@ -385,9 +391,6 @@ impl Audio {
         if self.output_recovery.due(self.output.health.failed(), now) {
             let output_id = self.output_device_id.clone();
             let recovered = self.change_output(&output_id).is_ok();
-            if recovered {
-                self.clear_voice_playback();
-            }
             self.output_recovery.attempted(recovered, now);
         }
         if self
@@ -437,6 +440,10 @@ impl AudioOutput for Audio {
         if self.deafened.load(Ordering::Acquire) != deafened {
             self.capture_generation.fetch_add(1, Ordering::AcqRel);
             self.deafened.store(deafened, Ordering::Release);
+            if deafened {
+                self.playback_control
+                    .discard_playback(&self.voice_inbox, &self.screen_inputs);
+            }
         }
     }
 

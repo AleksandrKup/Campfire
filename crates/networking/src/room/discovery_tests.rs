@@ -68,6 +68,7 @@ fn message(sender: &RoomHandle, receiver: &RoomHandle, text: &str) {
     sender
         .commands
         .blocking_send(Command::Text {
+            id: crate::identifiers::random_id(),
             channel: crate::chat::channels::TextChannel::General,
             text: text.into(),
             media: None,

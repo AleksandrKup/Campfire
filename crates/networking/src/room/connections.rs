@@ -33,7 +33,7 @@ pub(super) enum LinkStep {
     Bootstrap(tokio::sync::oneshot::Sender<(Box<Candidate>, Vec<Member>)>),
     Confirmed {
         sender: mpsc::Sender<RoomMessage>,
-        accepted: tokio::sync::oneshot::Sender<()>,
+        accepted: tokio::sync::oneshot::Sender<Option<crate::history::HistoryService>>,
     },
 }
 
@@ -553,15 +553,23 @@ async fn establish_handshake(
         .await?;
     #[cfg(feature = "test-support")]
     progress(SetupPhase::ActorAcceptance);
-    if activated.await.is_err() {
+    let Ok(history) = activated.await else {
         return Ok(false);
-    }
+    };
     tokio::spawn(async move {
         let reader = async {
             // Deliver the consumed roster in order, through the same active
             // connection and revocation checks as all subsequent updates.
             let mut next = Ok(roster);
             while let Ok(message) = next {
+                // Backpressure the sender only on a sustained history failure.
+                // Keep the room actor, local confirmations, outgoing control
+                // stream and independent media paths free to make progress.
+                if matches!(message, RoomMessage::Text(_))
+                    && let Some(history) = &history
+                {
+                    wait_for_chat_capacity(|| history.write_state()).await;
+                }
                 if internal
                     .send(InternalRoomEvent::Received(
                         id.clone(),
@@ -600,6 +608,36 @@ async fn establish_handshake(
         connection.close(0u32.into(), b"link ended");
     });
     Ok(true)
+}
+
+async fn wait_for_chat_capacity(
+    mut state: impl FnMut() -> campfire_application::history::HistoryWriteState,
+) {
+    while state() == campfire_application::history::HistoryWriteState::Full {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn chat_reception_resumes_after_backlog_and_can_be_interrupted() {
+    use campfire_application::history::HistoryWriteState;
+    let mut states = [HistoryWriteState::Full, HistoryWriteState::Retrying].into_iter();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_chat_capacity(|| states.next().unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(states.len(), 0);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(5),
+            wait_for_chat_capacity(|| HistoryWriteState::Full)
+        )
+        .await
+        .is_err()
+    );
 }
 
 fn policy_members(
