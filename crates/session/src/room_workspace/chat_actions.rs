@@ -147,6 +147,50 @@ struct RetiredRoom {
 }
 
 impl RetiredRoom {
+    fn advance_revisions(
+        &mut self,
+        history: &HistoryService,
+        exiting: bool,
+        report: &mut impl FnMut(RoomEvent),
+    ) {
+        // Publish only through reservations made before the original
+        // connection was dropped. Never use a replacement room.
+        for change in self.changes.publications.drain(..) {
+            if let Some(slot) = self.changes.closing_revisions.pop() {
+                slot.publish(change);
+            }
+        }
+        while let Some((local, event)) = self.changes.poll_save(&self.id, history) {
+            if local && let Err(error) = self.changes.finish_closing_revision(&event) {
+                eprintln!("finish room revision: {error}");
+                report(RoomEvent::Status(Notice::RevisionFailed));
+            }
+            match event {
+                SaveEvent::Saved(message) if message.is_deleted() => self
+                    .archive
+                    .index
+                    .mark_deleted(&MessageKey::from(message.as_ref())),
+                SaveEvent::Retrying => report(RoomEvent::Status(Notice::HistoryWritePending)),
+                SaveEvent::Failed(error) => {
+                    eprintln!("finish room history: {error}");
+                    report(RoomEvent::Status(Notice::RevisionFailed));
+                }
+                _ => {}
+            }
+        }
+        // Confirmed exit cancels a known failed write, never a slow first
+        // attempt or an ordinary rewrite conflict.
+        if exiting
+            && let Some(active) = &self.changes.active
+            && active.retrying
+        {
+            if active.local {
+                self.changes.closing_revisions.pop();
+            }
+            self.changes.active = None;
+        }
+    }
+
     fn reaction(
         &mut self,
         history: &HistoryService,
@@ -280,43 +324,19 @@ impl RetiredWrites {
     }
 
     fn poll(&mut self, history: &HistoryService, exiting: bool, mut report: impl FnMut(RoomEvent)) {
+        // Reaction journals share a disk lock across rooms. Publish ready
+        // revisions first, even when an older room has tail events. While
+        // waiting for local writes, defer draining for at most their budget.
+        for room in &mut self.0 {
+            room.advance_revisions(history, exiting, &mut report);
+        }
+        if self.awaiting_publication() {
+            return;
+        }
         self.0.retain_mut(|room| {
-            // The old RoomConnection has already been dropped. Never let a
-            // queued publication escape into a replacement room.
-            for change in room.changes.publications.drain(..) {
-                if let Some(slot) = room.changes.closing_revisions.pop() {
-                    slot.publish(change);
-                }
-            }
             let finished = room.drain(history, &mut report);
-            while let Some((local, event)) = room.changes.poll_save(&room.id, history) {
-                if local && let Err(error) = room.changes.finish_closing_revision(&event) {
-                    eprintln!("finish room revision: {error}");
-                    report(RoomEvent::Status(Notice::RevisionFailed));
-                }
-                match event {
-                    SaveEvent::Saved(message) if message.is_deleted() => room
-                        .archive
-                        .index
-                        .mark_deleted(&MessageKey::from(message.as_ref())),
-                    SaveEvent::Retrying => report(RoomEvent::Status(Notice::HistoryWritePending)),
-                    SaveEvent::Failed(error) => {
-                        eprintln!("finish room history: {error}");
-                        report(RoomEvent::Status(Notice::RevisionFailed));
-                    }
-                    _ => {}
-                }
-            }
-            // The desktop has confirmed exit. Cancel only a known failed write,
-            // never a slow first attempt or an ordinary rewrite conflict.
-            if exiting
-                && let Some(active) = &room.changes.active
-                && active.retrying
-            {
-                if active.local {
-                    room.changes.closing_revisions.pop();
-                }
-                room.changes.active = None;
+            if room.changes.active.is_none() && !room.changes.pending.is_empty() {
+                room.advance_revisions(history, exiting, &mut report);
             }
             !finished || room.changes.saving()
         });
@@ -976,6 +996,9 @@ pub(super) mod context_tests {
             "id": "known", "author": actor, "name": "Name", "timestamp": 1, "text": "first"
         }))?;
         storage.append(&room, &original, 1)?;
+        let mut closing = original.clone();
+        closing.id = "removed-at-exit".into();
+        storage.append(&room, &closing, 1)?;
         let mut archive = RetiredHistory {
             index: storage.build_timeline(&room)?.index,
             ..Default::default()
@@ -1011,18 +1034,45 @@ pub(super) mod context_tests {
             Event::Message(late.clone()),
             Event::Message(deleted.clone()),
             reaction(&deleted),
+            reaction(&closing),
         ] {
             sender.send(event).ok().unwrap();
         }
         drop(sender);
+        // A ready deletion must be observed before any tail reaction tries
+        // to acquire the journal lock, even a reaction to a different message.
+        struct CompletedDeletion {
+            deleted: std::cell::Cell<Option<ChatMessage>>,
+            journal: std::path::PathBuf,
+        }
+
+        impl MessageChangeJob for CompletedDeletion {
+            type Event = SaveEvent;
+
+            fn poll(&self) -> Option<SaveEvent> {
+                assert!(!self.journal.exists());
+                self.deleted
+                    .take()
+                    .map(|message| SaveEvent::Saved(Box::new(message)))
+            }
+        }
+
+        crate::chat::revisions::new_message_change(&closing, &actor, MessageOperation::Delete)?
+            .apply_to(&actor, &mut closing)?;
+        let journal = directory.join("Reactions").join(format!("{room}.jsonl"));
+        let changes = Changes {
+            active: Some(ActiveChange {
+                local: true,
+                retrying: false,
+                job: Box::new(CompletedDeletion {
+                    deleted: std::cell::Cell::new(Some(closing.clone())),
+                    journal: journal.clone(),
+                }),
+            }),
+            ..Changes::default()
+        };
         let mut retired = RetiredWrites::default();
-        retired.retain(
-            room.clone(),
-            "self".into(),
-            Changes::default(),
-            archive,
-            events,
-        );
+        retired.retain(room.clone(), "self".into(), changes, archive, events);
         let reopening = retired.wait_for(&room).unwrap();
         retired.poll(history, false, |_| panic!("unexpected reaction error"));
         assert!(matches!(
@@ -1034,7 +1084,7 @@ pub(super) mod context_tests {
             assert!(book.contains(&MessageKey::from(message), ReactionEmoji::Fire, &actor));
         }
         assert!(!book.contains(&MessageKey::from(&deleted), ReactionEmoji::Fire, &actor));
-        let journal = directory.join("Reactions").join(format!("{room}.jsonl"));
+        assert!(!book.contains(&MessageKey::from(&closing), ReactionEmoji::Fire, &actor));
         assert_eq!(std::fs::read_to_string(journal)?.lines().count(), 2);
         Ok(())
     }
