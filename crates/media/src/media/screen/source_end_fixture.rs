@@ -301,6 +301,41 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
         );
         thread::sleep(Duration::from_millis(5));
     }
+    // Keep the synthetic source moving while comparing the three demand states.
+    // The local decoder is tested separately. Count packets leaving the encoder.
+    window.still.store(false, Ordering::Release);
+    let mut count_packets = |label: &str| -> Result<u32> {
+        let start = Instant::now();
+        let warmup = Duration::from_millis(500);
+        let mut count = 0;
+        while start.elapsed() < warmup + Duration::from_secs(1) {
+            match packets.try_recv() {
+                Ok(packet) => {
+                    let frame = EncodedVideoPacket::parse(packet.bytes)?;
+                    ensure!((frame.width, frame.height) == (WIDTH as u32, HEIGHT as u32));
+                    if start.elapsed() >= warmup {
+                        count += 1;
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    thread::sleep(Duration::from_millis(3));
+                }
+                Err(_) => anyhow::bail!("4K capture stopped during {label}"),
+            }
+        }
+        Ok(count)
+    };
+    pressure.set_local_preview(true);
+    pressure.set_audience(0, false);
+    let preview = count_packets("local preview")?;
+    pressure.set_local_preview(false);
+    let hidden = count_packets("hidden local preview")?;
+    pressure.set_audience(1, false);
+    let remote = count_packets("remote viewer")?;
+    println!(
+        "4K moving source, packets in 1 s: local {preview}, hidden {hidden}, hidden with viewer {remote}"
+    );
+    ensure!(preview > 0 && hidden == 0 && remote > 0);
     pressure.set_audience(0, false);
     drop(window);
     ensure!(
