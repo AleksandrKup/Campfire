@@ -122,6 +122,16 @@ fn a_slow_event_consumer_does_not_shorten_the_cleanup_retry_delay() {
 }
 
 #[test]
+#[ignore = "Starts the desktop video player on an isolated loopback room"]
+fn restoring_a_hidden_preview_decodes_the_first_requested_keyframe() -> anyhow::Result<()> {
+    crate::validate_ui_fixture_directory()?;
+    test_support::restoring_a_hidden_preview_decodes_the_first_requested_keyframe(
+        desktop_platform(),
+        campfire_media::test_support::synthetic_red_keyframe()?,
+    )
+}
+
+#[test]
 fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
     test_support::explicit_preview_and_live_decoder_share_the_same_packet_bytes();
 }

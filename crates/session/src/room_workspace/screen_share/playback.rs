@@ -521,6 +521,78 @@ pub(in crate::room_workspace) mod tests {
         }
     }
 
+    pub fn restoring_a_hidden_preview_decodes_the_first_requested_keyframe(
+        platform: crate::room_workspace::Platform,
+        packet: Bytes,
+    ) -> anyhow::Result<()> {
+        use campfire_networking::room;
+        let root = campfire_infrastructure::storage::test_fixture_root()
+            .join(campfire_infrastructure::random_id());
+        std::fs::create_dir_all(&root)?;
+        let mut handle = room::start(root, "Preview".into(), None, true);
+        let timeout = Duration::from_secs(8);
+        let deadline = Instant::now() + timeout;
+        let peer = loop {
+            let event = handle
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            if let room::Event::Ready { own_id, .. } = event {
+                break own_id;
+            }
+        };
+        let unclaimed = std::mem::replace(&mut handle.screen_events, mpsc::channel().1);
+        let connection = RoomConnection::from(handle);
+        let mut session = Session::new(platform.media.room_media());
+        let mut voice = WorkspaceVoice::with_idle_state(
+            Default::default(),
+            platform.ui.talk_input(platform.copy.talk_shortcut_label()),
+        );
+        let (screen, _, pressure) = connection.sharing_output();
+        for start_hidden in [true, false] {
+            session.set_local_preview_visible(&peer, &connection, !start_hidden);
+            session
+                .watch(
+                    &peer,
+                    &connection,
+                    &mut voice,
+                    &Settings::default(),
+                    WatchSource::Local,
+                )
+                .unwrap();
+            session.set_local_preview_visible(&peer, &connection, false);
+            let before = pressure.feedback();
+            assert!(!before.local_preview);
+            screen.try_send(packet.clone().into())?;
+            assert_eq!(
+                unclaimed.recv_timeout(timeout)?,
+                (peer.clone(), packet.clone())
+            );
+
+            let stream = &session.monitors[&peer];
+            assert_eq!(stream.monitor.frames.load(Relaxed), 0);
+            let (response, preview) = mpsc::sync_channel(1);
+            stream.monitor.request(response);
+            session.set_local_preview_visible(&peer, &connection, true);
+            session.set_local_preview_visible(&peer, &connection, true);
+            let after = pressure.feedback();
+            assert!(after.local_preview);
+            assert_eq!(after.keyframe_request, before.keyframe_request + 1);
+            screen.try_send(packet.clone().into())?;
+            assert_eq!(preview.recv_timeout(timeout)?, packet);
+            let player = &session.monitors[&peer].player;
+            let deadline = Instant::now() + timeout;
+            while player.summary().width == 0 {
+                anyhow::ensure!(player.take_error().is_none(), "Preview decoder failed");
+                anyhow::ensure!(Instant::now() < deadline, "No decoded frame on resume");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!((player.summary().width, player.summary().height), (64, 64));
+            session.unwatch(&peer, &connection, &mut voice);
+            assert!(!pressure.feedback().local_preview);
+        }
+        Ok(())
+    }
+
     pub fn explicit_preview_and_live_decoder_share_the_same_packet_bytes() {
         let (sender, decoded) = mpsc::sync_channel(2);
         let decoder: Arc<dyn VideoPacketSink> = Arc::new(Decoder(sender));

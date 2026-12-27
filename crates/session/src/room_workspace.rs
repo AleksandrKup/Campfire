@@ -570,6 +570,7 @@ pub mod test_support {
     pub use super::retention::tests::opening_a_room_drains_already_committed_cleanup_events;
     pub use super::screen_share::playback::tests::{
         explicit_preview_and_live_decoder_share_the_same_packet_bytes,
+        restoring_a_hidden_preview_decodes_the_first_requested_keyframe,
         screen_audio_output_failure_retries_without_spam_and_recovers,
     };
     pub use super::tests::diagnostics_export_keeps_live_counts_and_omits_profile_details;
