@@ -251,6 +251,7 @@ impl Sharing {
                                     if !replay {
                                         // WGC may stop returning frames while the source is minimized.
                                         encoder = None;
+                                        adaptive.pause(&counters);
                                         continue;
                                     }
                                     (last_surface.take(), true)
@@ -260,7 +261,9 @@ impl Sharing {
                                 let feedback = send_pressure.feedback();
                                 if waiting.is_none() && !feedback.video_requested() {
                                     // Do not drain queued predictions to a new audience.
-                                    encoder = None;
+                                    if encoder.take().is_some() {
+                                        adaptive.pause(&counters);
+                                    }
                                     last_surface = Some(frame);
                                     continue;
                                 }

@@ -143,6 +143,25 @@ fn slider_events(panel: &Panel, inputs: &[InputEvent]) -> Vec<Message> {
 }
 
 #[test]
+fn switching_the_bitrate_mode_keeps_the_chosen_floor() {
+    let mut panel = panel();
+    let mut workspace = RecordingWorkspace::default();
+    let session = Some(SessionId::unique());
+    panel.update(Message::AutomaticBitrate(false), session, &mut workspace);
+    panel.update(Message::BitrateLimit(40), session, &mut workspace);
+    panel.update(Message::AutomaticBitrate(true), session, &mut workspace);
+    for (floor, expected_max) in [(0, 40), (80, 80), (100, 100)] {
+        panel.update(Message::BitrateFloor(floor), session, &mut workspace);
+        panel.update(Message::AutomaticBitrate(false), session, &mut workspace);
+        assert_eq!(panel.quality.minimum_bitrate_mbps, floor);
+        assert_eq!(panel.quality.bitrate_limit_mbps, Some(expected_max));
+        panel.update(Message::AutomaticBitrate(true), session, &mut workspace);
+        assert_eq!(panel.quality.minimum_bitrate_mbps, floor);
+        assert_eq!(panel.quality.bitrate_limit_mbps, None);
+    }
+}
+
+#[test]
 fn actual_slider_keyboard_and_control_wheel_preview_then_persist_without_release() {
     let arrow = Key::Named(key::Named::ArrowUp);
     for inputs in [

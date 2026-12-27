@@ -405,11 +405,11 @@ impl Panel {
                 Ok(())
             }
             Message::AutomaticBitrate(automatic) => {
-                self.quality.bitrate_limit_mbps = (!automatic).then_some(self.manual_bitrate);
                 if !automatic {
-                    self.quality.minimum_bitrate_mbps =
-                        self.quality.minimum_bitrate_mbps.min(self.manual_bitrate);
+                    self.manual_bitrate =
+                        self.manual_bitrate.max(self.quality.minimum_bitrate_mbps);
                 }
+                self.quality.bitrate_limit_mbps = (!automatic).then_some(self.manual_bitrate);
                 Ok(())
             }
             Message::BitrateLimit(limit) => {

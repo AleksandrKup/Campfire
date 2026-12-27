@@ -11,6 +11,9 @@ use std::{
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct VideoEgressFeedback {
     pub viewers: usize,
+    /// A new group can arrive between two polls of the capture process.
+    #[serde(default)]
+    pub audience_epoch: u64,
     #[serde(default)]
     pub hevc_compatible: bool,
     /// Local decoding consumes video, but is never a network or audio viewer.
@@ -37,7 +40,7 @@ struct Audience {
     remote: usize,
     hevc_compatible: bool,
     local_preview: bool,
-    audio_epoch: u64,
+    remote_epoch: u64,
     keyframe_request: u64,
 }
 
@@ -75,6 +78,7 @@ impl VideoSendPressure {
     pub fn update_from_client(&self, feedback: VideoEgressFeedback) {
         self.update_audience(|current| {
             current.remote = feedback.viewers;
+            current.remote_epoch = feedback.audience_epoch;
             current.hevc_compatible = feedback.hevc_compatible;
             current.local_preview = feedback.local_preview;
             current.keyframe_request = feedback.keyframe_request;
@@ -101,6 +105,9 @@ impl VideoSendPressure {
             {
                 current.keyframe_request = current.keyframe_request.wrapping_add(1);
             }
+            if current.remote == 0 && viewers != 0 {
+                current.remote_epoch = current.remote_epoch.wrapping_add(1);
+            }
             current.remote = viewers;
             current.hevc_compatible = hevc_compatible;
         });
@@ -118,7 +125,7 @@ impl VideoSendPressure {
     /// The epoch changes even when everyone leaves and rejoins between audio callbacks.
     pub fn audio_audience(&self) -> Option<u64> {
         let audience = self.audience.lock().unwrap();
-        (audience.remote != 0).then_some(audience.audio_epoch)
+        (audience.remote != 0).then_some(audience.remote_epoch)
     }
 
     fn update_audience(&self, update: impl FnOnce(&mut Audience)) {
@@ -126,9 +133,6 @@ impl VideoSendPressure {
         let previous = *current;
         update(&mut current);
         current.hevc_compatible &= current.remote != 0;
-        if previous.remote == 0 && current.remote != 0 {
-            current.audio_epoch = current.audio_epoch.wrapping_add(1);
-        }
         if current.needs_video() != previous.needs_video()
             || (current.needs_video() && current.keyframe_request != previous.keyframe_request)
         {
@@ -156,6 +160,7 @@ impl VideoSendPressure {
         let pressure = self.sample();
         VideoEgressFeedback {
             viewers: audience.remote,
+            audience_epoch: audience.remote_epoch,
             hevc_compatible: audience.hevc_compatible,
             local_preview: audience.local_preview,
             blocked_writes: pressure.blocked_writes,
@@ -425,9 +430,12 @@ async fn local_preview_only_wakes_video_and_stays_out_of_the_remote_audience() {
     assert!(worker.audio_audience().is_some() && worker.feedback().video_requested());
     assert_ne!(source.audio_audience(), Some(first_audio));
     let handled = worker.feedback().keyframe_request;
+    let previous = worker.feedback().audience_epoch;
     source.set_audience(0, false);
     source.set_audience(1, false);
     worker.update_from_client(source.feedback());
+    assert_ne!(worker.feedback().audience_epoch, previous);
+    assert_eq!(worker.audio_audience(), source.audio_audience());
     tokio::time::timeout(
         Duration::from_secs(1),
         worker.wait_for_video_change(handled, true),
