@@ -39,6 +39,10 @@ pub(super) fn update<
     if matches!(message, Message::VideoReady) {
         return Task::none();
     }
+    let message = match message {
+        Message::CallEscape(id) if state.window == Some(id) => main_escape(state, id),
+        other => other,
+    };
     refresh_contact_visibility(state);
     if matches!(
         &message,
@@ -78,6 +82,55 @@ pub(super) fn update<
         .set_visible(!state.tray_visibility.is_hidden());
     refresh_contact_visibility(state);
     task
+}
+
+// Resolve Escape once, for the window that received it. A second listener
+// could dismiss a panel behind the player or close a different window.
+fn main_escape<Workspace: RoomWorkspace, Exporter>(
+    state: &MainWindow<Workspace, Exporter>,
+    id: window::Id,
+) -> Message {
+    if state.call_panel.snapshot.incoming.is_some()
+        || state.chat_web.is_open()
+        || state.call_panel.selection.is_some()
+        || state.call_panel.missed_open
+    {
+        return Message::CallEscape(id);
+    }
+    if state.settings.is_open() {
+        Message::Settings(settings::Message::Close)
+    } else if state.room_entry.is_open() {
+        Message::RoomEntry(room_entry::Message::Cancel)
+    } else if state.screen_share.dialog_open() {
+        Message::CallEscape(id)
+    } else if state.room_management.open {
+        Message::RoomManagement(room_management::Action::Close)
+    } else if state.profile_card.is_some() {
+        Message::CloseProfileCard
+    } else if state.chat_actions.menu_target().is_some() {
+        Message::ChatActions(chat_actions::Message::DismissMenu)
+    } else if state.chat_actions.dialog_open() {
+        Message::ChatActions(chat_actions::Message::Cancel)
+    } else if state.files.dialog_open() {
+        Message::Files(room_files::Message::Close)
+    } else if state.call_panel.tile_menu.is_some() {
+        Message::CallEscape(id)
+    } else if state.contacts.is_open() {
+        Message::Contacts(state.contacts.escape_action())
+    } else if state.menu.is_some() {
+        Message::DismissMenu
+    } else if state.quality_open {
+        Message::CloseQuality
+    } else if state.history_search.is_open()
+        && !state.chat_media.is_open()
+        && !state.chat_mentions.is_open()
+        && !state.call_panel.grid.is_fullscreen()
+        && state.room_input_available()
+    {
+        Message::HistorySearch(history_search::Message::Close)
+    } else {
+        Message::CallEscape(id)
+    }
 }
 
 fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
@@ -396,13 +449,6 @@ fn update_inner<
             if state.call_panel.snapshot.incoming.is_some() {
                 return Task::none();
             }
-            if state.chat_actions.menu_target().is_some() {
-                state
-                    .chat_actions
-                    .update(chat_actions::Message::DismissMenu);
-                return Task::none();
-            }
-            state.contacts.dismiss_menu();
             if state.call_panel.selection.take().is_some()
                 || state.call_panel.tile_menu.take().is_some()
                 || std::mem::take(&mut state.call_panel.missed_open)
@@ -491,9 +537,6 @@ fn update_inner<
                 }
                 _ => {}
             }
-        }
-        Message::DismissHistory(id) if state.window == Some(id) && state.room_input_available() => {
-            state.history_search.close();
         }
         Message::HistorySearch(history_search::Message::Jump(jump))
             if state.history_search.is_open() && state.can_change_room() =>
@@ -904,7 +947,7 @@ fn update_inner<
                     if let campfire_application::contacts::Event::VoiceGain(result) = &event {
                         state
                             .participant_voice
-                            .apply(&mut state.members, result.clone());
+                            .apply(state.members.for_voice_update(), result.clone());
                     }
                     state.contacts.apply(event);
                 }
@@ -950,6 +993,7 @@ fn update_inner<
                 if state.room.is_some() && state.transition.is_none() {
                     state.chat_actions.refresh_shared_pins(&mut state.workspace);
                     state.chat_actions.refresh_context(
+                        state.timeline.content_revision(),
                         state
                             .timeline
                             .rows(&state.messages)

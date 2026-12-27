@@ -39,6 +39,12 @@ pub(super) struct Changes {
     context: Option<ContextRead>,
 }
 
+impl Changes {
+    pub(super) fn has_capacity(&self) -> bool {
+        self.pending.len() < MAX_PENDING_CHANGES
+    }
+}
+
 struct PendingChange {
     author: String,
     change: MessageChange,
@@ -293,11 +299,12 @@ impl Session {
     }
 
     pub(super) fn queue_change(&mut self, author: String, change: MessageChange) {
-        if self.message_changes.pending.len() < MAX_PENDING_CHANGES
-            && self
-                .index
-                .row(&MessageKey::from_parts(&author, &change.message_id))
-                .is_some()
+        // poll_room reserves space before consuming a network event.
+        debug_assert!(self.message_changes.has_capacity());
+        if self
+            .index
+            .row(&MessageKey::from_parts(&author, &change.message_id))
+            .is_some()
         {
             self.message_changes.pending.push_back(PendingChange {
                 author,
@@ -348,6 +355,7 @@ impl Session {
     }
 
     fn finish_change(&mut self, output: &Output<RoomEvent>, message: ChatMessage, local: bool) {
+        self.timeline.message_changed(&message);
         if let Some(context) = &mut self.message_changes.context {
             let key = MessageKey::from(&message);
             if context.keys.contains(&key) {
@@ -368,7 +376,7 @@ impl Session {
                 Err(error) => report_change_error(output, local, error),
             }
         }
-        output.send(RoomEvent::Message(self.message_view(message)));
+        output.send(RoomEvent::MessageChanged(self.message_view(message)));
     }
 
     fn publish_changes(&mut self, output: &Output<RoomEvent>) {

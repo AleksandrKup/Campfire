@@ -1,8 +1,11 @@
 use super::{HistoryRecord, HistoryStorage, Reply};
-use campfire_domain::chat::{ChatMessage, identity::MessageKey};
+use campfire_domain::chat::{ChatMessage, identity::MessageKey, revisions::MessageChange};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -64,10 +67,9 @@ impl<R: Reply> HistoryStorage<R> {
         None
     }
 
-    // Serialize appends and retries so later messages in the same room cannot
-    // overtake a failed write. The UI and history readers only lock the queue.
+    // Serialize a single append with its dequeue. Other rooms must be able to
+    // write between retries, even when one room has a large backlog.
     fn retry_pending_messages(&self) -> bool {
-        let _writer = self.pending.writer.lock().unwrap();
         let rooms: Vec<_> = self
             .pending
             .messages
@@ -76,11 +78,17 @@ impl<R: Reply> HistoryStorage<R> {
             .keys()
             .cloned()
             .collect();
+        if rooms.is_empty() {
+            return true;
+        }
         for room in rooms {
-            while let Some(record) = {
-                let pending = self.pending.messages.lock().unwrap();
-                pending.get(&room).and_then(|queue| queue.front().cloned())
-            } {
+            loop {
+                let _writer = self.pending.writer.lock().unwrap();
+                let record = {
+                    let pending = self.pending.messages.lock().unwrap();
+                    pending.get(&room).and_then(|queue| queue.front().cloned())
+                };
+                let Some(record) = record else { break };
                 if self
                     .append_located(&room, &record.message, record.received_at())
                     .is_err()
@@ -92,10 +100,51 @@ impl<R: Reply> HistoryStorage<R> {
                 queue.pop_front();
                 if queue.is_empty() {
                     pending.remove(&room);
+                    // Decide to exit before releasing the locks. A new first
+                    // enqueue after this point will start its own worker.
+                    if pending.is_empty() {
+                        return true;
+                    }
+                    break;
                 }
             }
         }
-        self.pending.messages.lock().unwrap().is_empty()
+        false
+    }
+
+    /// A failed append leaves this queue as the authoritative copy. Serialize
+    /// revisions with retries so a late append cannot restore deleted content.
+    pub(super) fn revise_pending(
+        &self,
+        room: &str,
+        author: &str,
+        change: &MessageChange,
+        cancelled: &AtomicBool,
+    ) -> anyhow::Result<Option<ChatMessage<R>>> {
+        if !self.has_pending_messages(room) {
+            return Ok(None);
+        }
+        let _writer = match self.pending.writer.try_lock() {
+            Ok(writer) => writer,
+            Err(TryLockError::WouldBlock) => return Err(super::message_changes::HistoryBusy.into()),
+            Err(TryLockError::Poisoned(_)) => anyhow::bail!("History writer failed"),
+        };
+        let mut pending = self.pending.messages.lock().unwrap();
+        let Some(record) = pending.get_mut(room).and_then(|queue| {
+            queue
+                .iter_mut()
+                .find(|row| row.message.author == author && row.message.id == change.message_id)
+        }) else {
+            // A retry won the race. Apply the change to the journal instead.
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "Сохранение изменения отменено"
+        );
+        let message = &mut Arc::make_mut(record).message;
+        change.apply_to(author, message)?;
+        Ok(Some(message.clone()))
     }
 
     pub(super) fn pending_room_messages(&self, room: &str) -> Vec<Arc<HistoryRecord<R>>> {
@@ -153,6 +202,38 @@ pub mod test_support {
                 .collect::<Vec<_>>()
         };
         assert_eq!(receipts(), [42, 43]);
+        // Keep a read snapshot alive as the history worker would. Revisions
+        // must update only the current copy and survive the eventual retry.
+        use super::super::message_changes::{MessageChangeJob, SaveEvent};
+        use campfire_domain::chat::revisions::MessageOperation;
+        let old_page = storage.pending_room_messages(&room);
+        for (row, operation) in old_page.iter().zip([
+            MessageOperation::Edit {
+                text: "Исправлено".into(),
+            },
+            MessageOperation::Delete,
+        ]) {
+            let change =
+                MessageChange::new(&row.message, "author", operation, "a".repeat(32), 50).unwrap();
+            let job =
+                MessageChangeJob::start(storage.clone(), room.clone(), "author".into(), change)
+                    .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                match job.poll() {
+                    Some(SaveEvent::Saved(_)) => break,
+                    Some(SaveEvent::Failed(error)) => panic!("{error}"),
+                    None => {
+                        assert!(std::time::Instant::now() < deadline);
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            }
+        }
+        assert!(!old_page[1].message.is_deleted());
+        let revised = storage.timeline_rows(&room, rows).unwrap();
+        assert_eq!(revised[0].message.text, "Исправлено");
+        assert!(revised[1].message.is_deleted());
         let reopened = storage.build_timeline(&room).unwrap();
         assert_eq!(reopened.index.rows(TextChannel::General).len(), 2);
         assert!(!storage.retry_pending_messages());
@@ -166,6 +247,10 @@ pub mod test_support {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(receipts(), [42, 43]);
-        assert_eq!(storage.load(&room).unwrap().len(), 2);
+        let persisted = storage.load(&room).unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(persisted[0].message.text, "Исправлено");
+        assert!(persisted[1].message.is_deleted());
+        assert!(persisted[1].message.text.is_empty());
     }
 }

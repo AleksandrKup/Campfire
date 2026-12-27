@@ -29,11 +29,10 @@ pub(super) fn scroll_id() -> Id {
     Id::new("chat")
 }
 
-pub(super) fn row_id(message: &MessageTarget) -> Id {
-    Id::from(format!(
-        "chat-row:{}:{}",
-        message.author_id, message.message_id
-    ))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arrival {
+    Received,
+    Revision,
 }
 
 struct Loaded {
@@ -65,6 +64,7 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Timeline {
     ticket: u64,
+    content_revision: u64,
     pending: Option<Pending>,
     loaded: Option<Loaded>,
     position: Option<f32>,
@@ -77,8 +77,15 @@ impl Timeline {
     pub(super) fn clear(&mut self) {
         *self = Self {
             ticket: self.ticket.wrapping_add(1),
+            content_revision: self.content_revision.wrapping_add(1),
             ..Default::default()
         };
+    }
+
+    // Only the visible page and its message contents affect reply lookups.
+    // Scroll events, audio meters and video repaints do not invalidate them.
+    pub(super) fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     pub(super) fn browsing_archive(&self) -> bool {
@@ -183,6 +190,7 @@ impl Timeline {
         let pending = self.pending.take().expect("timeline request was checked");
         match result {
             Ok(window) if !window.messages.is_empty() => {
+                self.content_revision = self.content_revision.wrapping_add(1);
                 self.position = None;
                 self.loaded = Some(Loaded {
                     channel: window.channel,
@@ -200,7 +208,32 @@ impl Timeline {
         }
     }
 
-    pub(super) fn apply_live(
+    pub(super) fn apply_message(
+        &mut self,
+        recent: &mut VecDeque<TimelineEntry>,
+        message: RoomMessage,
+        arrival: Arrival,
+        zone: &jiff::tz::TimeZone,
+        members: &[RoomParticipant],
+    ) {
+        self.content_revision = self.content_revision.wrapping_add(1);
+        let previous = recent.iter_mut().find(|entry| {
+            entry.message.author_id == message.author_id && entry.message.id == message.id
+        });
+        // A revision can belong to a page that is no longer in the recent tail.
+        let insert = arrival == Arrival::Received && previous.is_none();
+        self.apply_live(&message, zone, members, insert);
+        if let Some(previous) = previous {
+            previous.replace(message, zone, members);
+        } else if insert {
+            if recent.len() == super::MAX_VISIBLE_MESSAGES {
+                recent.pop_front();
+            }
+            recent.push_back(TimelineEntry::new(message, zone, members));
+        }
+    }
+
+    fn apply_live(
         &mut self,
         message: &RoomMessage,
         zone: &jiff::tz::TimeZone,
@@ -215,12 +248,9 @@ impl Timeline {
         else {
             return;
         };
-        let target = MessageTarget::from(message);
-        if let Some(entry) = window
-            .rows
-            .iter_mut()
-            .find(|entry| target.matches(&entry.message))
-        {
+        if let Some(entry) = window.rows.iter_mut().find(|entry| {
+            entry.message.author_id == message.author_id && entry.message.id == message.id
+        }) {
             entry.replace(message.clone(), zone, members);
         } else if new {
             if following && !window.newer {
@@ -243,13 +273,20 @@ impl Timeline {
         };
         self.positioning = true;
         let ticket = self.ticket;
-        let anchor = match &placement {
+        let target = match &placement {
             Placement::NearOldEdge(anchor, _)
             | Placement::NearNewEdge(anchor, _)
-            | Placement::Center(anchor) => row_id(anchor),
+            | Placement::Center(anchor) => anchor,
+        };
+        let Some(row) = self
+            .loaded
+            .as_ref()
+            .and_then(|window| window.rows.iter().find(|row| target.matches(&row.message)))
+        else {
+            return self.position_set(ticket, None);
         };
         operate(Locate {
-            anchor,
+            anchor: row.widget_id.clone(),
             placement,
             viewport: None,
             row: None,

@@ -577,6 +577,9 @@ fn tile_view<'a, Workspace, Exporter>(
         && size.width >= 180.0
         && size.height >= 140.0;
     let show_chrome = size.height >= 42.0 && size.width >= 60.0;
+    // The full-size options button and badge together need 64 logical
+    // pixels. Reserve a complete line for the name even on very small tiles.
+    let compact = size.height < 66.0;
     #[cfg(windows)]
     let chrome = (painting && show_chrome && state.live_video.uses_native_composition())
         .then(crate::live_video::Chrome::default);
@@ -623,11 +626,11 @@ fn tile_view<'a, Workspace, Exporter>(
         context_menu::button_anchor(
             button(appearance::icon(
                 appearance::Icon::More,
-                17.0,
+                if compact { 14.0 } else { 17.0 },
                 appearance::MUTED,
             ))
             .style(appearance::link)
-            .padding(4)
+            .padding(if compact { 1 } else { 4 })
             .on_press(())
             .into(),
             move |anchor| {
@@ -654,7 +657,11 @@ fn tile_view<'a, Workspace, Exporter>(
         } else {
             std::borrow::Cow::Borrowed(member.name.as_str())
         };
-        let title = cover(badge(text(name).wrapping(text::Wrapping::None).size(13)));
+        let title = cover(if compact {
+            padded_badge(appearance::single_line(name, 11.0), [2, 5])
+        } else {
+            badge(appearance::single_line(name, 13.0))
+        });
         let audio = if stream && size.width >= 200.0 && large {
             state.screen_share.stream_audio_controls(&member.id)
         } else {
@@ -670,11 +677,10 @@ fn tile_view<'a, Workspace, Exporter>(
             && size.width >= 300.0
             && let Some(game) = member.presence.activity.as_deref()
         {
-            footer = footer.push(badge(
-                text((state.copy.settings.game_activity.playing)(game))
-                    .size(11)
-                    .wrapping(text::Wrapping::None),
-            ));
+            footer = footer.push(badge(appearance::single_line(
+                (state.copy.settings.game_activity.playing)(game),
+                11.0,
+            )));
         }
         if !stream {
             footer = footer.push(space().width(Length::Fill));
@@ -720,10 +726,11 @@ fn tile_view<'a, Workspace, Exporter>(
             cover(options.into()),
             space().width(Length::Fill),
             stream.then(|| {
-                cover(badge(
+                cover(padded_badge(
                     text(if large { tr!(live) } else { "●" })
                         .size(11)
                         .color(appearance::DANGER),
+                    if compact { [1, 5] } else { [3, 8] },
                 ))
             }),
         ]
@@ -741,11 +748,11 @@ fn tile_view<'a, Workspace, Exporter>(
         } else {
             space().height(Length::Fill).into()
         };
-        let mut labels = column![header, middle].spacing(4);
-        if pinned && size.width >= 120.0 && size.height >= 90.0 {
+        let mut labels = column![header, middle].spacing(if compact { 0 } else { 4 });
+        if pinned && size.width >= 120.0 && size.height >= 106.0 {
             labels = labels.push(cover(badge(text(state.copy.call.pinned).size(11))));
         }
-        let controls = container(labels.push(footer)).padding(4);
+        let controls = container(labels.push(footer)).padding(if compact { 2 } else { 4 });
         layers = if stream {
             layers.push(crate::live_video::controls_on_hover(controls))
         } else {
@@ -777,9 +784,16 @@ fn tile_view<'a, Workspace, Exporter>(
     })
 }
 
-fn badge(label: iced::widget::Text<'_>) -> Element<'_, Message> {
+fn badge<'a>(label: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    padded_badge(label, [3, 8])
+}
+
+fn padded_badge<'a>(
+    label: impl Into<Element<'a, Message>>,
+    padding: [u16; 2],
+) -> Element<'a, Message> {
     container(label)
-        .padding([3, 8])
+        .padding(padding)
         .clip(true)
         .style(|_| appearance::rounded(Color::from_rgba8(0, 0, 0, 170.0 / 255.0), 4.0))
         .into()

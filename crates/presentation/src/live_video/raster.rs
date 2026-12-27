@@ -1,17 +1,26 @@
 //! One ready image and one GPU upload per tile, even when decoding outruns drawing.
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, OnceLock, Weak};
+
+// Only the tile and the renderer own the result. Dropping the tile's reference
+// prevents a late allocation from staying alive in an unread channel.
+pub(super) struct Completion<T>(Arc<OnceLock<T>>);
+
+impl<T> Completion<T> {
+    pub(super) fn complete(self, allocation: T) {
+        let _ = self.0.set(allocation);
+    }
+}
 
 struct Pending<T> {
-    generation: u64,
     frame: u64,
-    result: Receiver<Result<T, ()>>,
+    result: Arc<OnceLock<T>>,
 }
 
 pub(super) struct Uploads<T> {
     peer: Option<String>,
-    generation: u64,
     current: Option<(u64, T)>,
     pending: Option<Pending<T>>,
+    retired: Option<Weak<OnceLock<T>>>,
     failed: Option<u64>,
 }
 
@@ -19,50 +28,59 @@ impl<T> Default for Uploads<T> {
     fn default() -> Self {
         Self {
             peer: None,
-            generation: 0,
             current: None,
             pending: None,
+            retired: None,
             failed: None,
         }
     }
 }
 
 impl<T> Uploads<T> {
-    pub(super) fn select(&mut self, peer: Option<&str>) {
-        if self.peer.as_deref() != peer {
-            self.generation = self.generation.wrapping_add(1);
+    pub(super) fn select(&mut self, peer: Option<&str>) -> bool {
+        let changed = self.peer.as_deref() != peer;
+        if changed {
             self.peer = peer.map(str::to_owned);
             self.current = None;
             self.failed = None;
-            // Keep the in-flight job until it completes. Starting another job on
-            // every peer switch would bypass our upload bound.
+            // Keep the one-upload limit across peer switches, without owning
+            // the previous image when its renderer callback eventually fires.
+            if let Some(pending) = self.pending.take() {
+                self.retired = Some(Arc::downgrade(&pending.result));
+            }
         }
         self.poll();
+        changed
     }
 
     pub(super) fn poll(&mut self) {
-        let Some(pending) = &self.pending else { return };
-        let result = match pending.result.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(()),
-            Ok(result) => result,
-        };
-        let pending = self.pending.take().unwrap();
-        if self.generation != pending.generation {
+        if self
+            .retired
+            .as_ref()
+            .is_some_and(|job| job.strong_count() == 0)
+        {
+            self.retired = None;
+        }
+        let Some(pending) = &mut self.pending else {
             return;
+        };
+        // The callback consumes its only token. Once we are the sole owner,
+        // an empty cell means the renderer rejected or cancelled the upload.
+        let Some(result) = Arc::get_mut(&mut pending.result) else {
+            return;
+        };
+        if let Some(allocation) = result.take() {
+            self.current = Some((pending.frame, allocation));
+            self.failed = None;
+        } else {
+            self.failed = Some(pending.frame);
         }
-        match result {
-            Ok(allocation) => {
-                self.current = Some((pending.frame, allocation));
-                self.failed = None;
-            }
-            Err(()) => self.failed = Some(pending.frame),
-        }
+        self.pending = None;
     }
 
-    pub(super) fn begin(&mut self, frame: u64) -> Option<SyncSender<Result<T, ()>>> {
+    pub(super) fn begin(&mut self, frame: u64) -> Option<Completion<T>> {
         self.peer.as_ref()?;
-        if self.pending.is_some()
+        if self.is_pending()
             || self
                 .current
                 .as_ref()
@@ -71,13 +89,12 @@ impl<T> Uploads<T> {
         {
             return None;
         }
-        let (completion, result) = mpsc::sync_channel(1);
+        let result = Arc::new(OnceLock::new());
         self.pending = Some(Pending {
-            generation: self.generation,
             frame,
-            result,
+            result: result.clone(),
         });
-        Some(completion)
+        Some(Completion(result))
     }
 
     pub(super) fn current(&self) -> Option<&(u64, T)> {
@@ -85,20 +102,19 @@ impl<T> Uploads<T> {
     }
 
     pub(super) fn is_pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || (self.peer.is_some() && self.retired.is_some())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn a_slow_upload_keeps_the_ready_frame_and_skips_superseded_work() {
         let mut uploads = Uploads::default();
         uploads.select(Some("peer"));
-        uploads.begin(1).unwrap().send(Ok(10)).unwrap();
+        uploads.begin(1).unwrap().complete(10);
         uploads.poll();
         let pending = uploads.begin(2).unwrap();
         for id in 3..10_000 {
@@ -106,10 +122,10 @@ mod tests {
             assert!(uploads.begin(id).is_none());
             assert_eq!(uploads.current(), Some(&(1, 10)));
         }
-        pending.send(Ok(20)).unwrap();
+        pending.complete(20);
         uploads.poll();
         assert_eq!(uploads.current(), Some(&(2, 20)));
-        uploads.begin(10_000).unwrap().send(Ok(30)).unwrap();
+        uploads.begin(10_000).unwrap().complete(30);
         uploads.poll();
         assert_eq!(uploads.current(), Some(&(10_000, 30)));
     }
@@ -122,7 +138,7 @@ mod tests {
         uploads.select(None);
         uploads.select(Some("new"));
         assert!(uploads.begin(2).is_none());
-        pending.send(Ok(10)).unwrap();
+        pending.complete(10);
         uploads.poll();
         assert!(uploads.current().is_none());
         assert!(uploads.begin(2).is_some());
@@ -132,9 +148,9 @@ mod tests {
     fn failed_or_disconnected_uploads_keep_the_last_good_frame_and_allow_recovery() {
         let mut uploads = Uploads::default();
         uploads.select(Some("peer"));
-        uploads.begin(1).unwrap().send(Ok(10)).unwrap();
+        uploads.begin(1).unwrap().complete(10);
         uploads.poll();
-        uploads.begin(2).unwrap().send(Err(())).unwrap();
+        drop(uploads.begin(2).unwrap());
         uploads.poll();
         assert_eq!(uploads.current(), Some(&(1, 10)));
         assert!(uploads.begin(2).is_none());
@@ -153,30 +169,27 @@ mod tests {
         uploads.select(None);
         uploads.select(Some("peer"));
         assert!(uploads.begin(2).is_none());
-        previous.send(Ok(10)).unwrap();
+        previous.complete(10);
         uploads.poll();
         assert!(uploads.current().is_none());
-        uploads.begin(2).unwrap().send(Ok(20)).unwrap();
+        uploads.begin(2).unwrap().complete(20);
         uploads.poll();
         assert_eq!(uploads.current(), Some(&(2, 20)));
     }
 
     #[test]
-    fn closing_a_tile_releases_ready_and_late_allocations() {
+    fn hiding_a_tile_releases_ready_and_late_allocations_even_without_another_paint() {
         let mut uploads = Uploads::default();
         uploads.select(Some("peer"));
         let allocation = Arc::new(());
-        uploads
-            .begin(1)
-            .unwrap()
-            .send(Ok(allocation.clone()))
-            .unwrap();
+        uploads.begin(1).unwrap().complete(allocation.clone());
         uploads.poll();
         let pending = uploads.begin(2).unwrap();
         assert_eq!(Arc::strong_count(&allocation), 2);
-        drop(uploads);
+        uploads.select(None);
+        assert!(!uploads.is_pending());
         assert_eq!(Arc::strong_count(&allocation), 1);
-        assert!(pending.try_send(Ok(allocation.clone())).is_err());
+        pending.complete(allocation.clone());
         assert_eq!(Arc::strong_count(&allocation), 1);
     }
 }

@@ -77,7 +77,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         self.profile_card = None;
         self.room = None;
         self.history_search.room_changed(None);
-        self.members.clear();
+        self.members = Default::default();
         self.member_avatars.clear();
         self.messages.clear();
         self.chat_media.reset();

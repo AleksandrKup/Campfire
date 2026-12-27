@@ -13,9 +13,9 @@ use campfire_application::{
 };
 use iced::{
     Alignment, Element, Font, Length, Padding, font,
-    widget::{button, column, container, responsive, row, rule, scrollable, text, tooltip},
+    widget::{Id, button, column, container, responsive, row, rule, scrollable, text, tooltip},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 const CONVERSATION_WIDTH: f32 = 860.0;
 const CONVERSATION_GUTTER: u16 = 24;
@@ -46,6 +46,7 @@ pub(super) fn display_text<'a>(
 
 pub(super) struct TimelineEntry {
     pub(super) message: RoomMessage,
+    pub(super) widget_id: Id,
     time: Option<String>,
     body: super::chat_web::Formatted,
 }
@@ -67,6 +68,7 @@ impl TimelineEntry {
         let body = super::chat_web::Formatted::parse_room(&message.text, members);
         Self {
             message,
+            widget_id: Id::unique(),
             time,
             body,
         }
@@ -84,7 +86,9 @@ impl TimelineEntry {
             }
             self.message = message;
         } else {
+            let widget_id = self.widget_id.clone();
             *self = Self::new(message, time_zone, members);
+            self.widget_id = widget_id;
         }
     }
 
@@ -396,14 +400,23 @@ fn call_button(
     .into()
 }
 
+// Borrow identities for the lifetime of a single view. A quoted message may
+// be in another channel, and different authors may use the same message ID.
+pub(super) fn reply_sources<'a>(
+    messages: impl Iterator<Item = &'a RoomMessage>,
+) -> HashMap<(&'a str, &'a str), &'a RoomMessage> {
+    messages
+        .map(|message| ((message.author_id.as_str(), message.id.as_str()), message))
+        .collect()
+}
+
 fn timeline<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     room_ready: bool,
 ) -> Element<'_, Message> {
     let selected = state.drafts.channel();
-    let mut messages = state
-        .timeline
-        .rows(&state.messages)
+    let rows = state.timeline.rows(&state.messages);
+    let mut messages = rows
         .iter()
         .filter(|entry| {
             let message = &entry.message;
@@ -430,13 +443,19 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
                 .color(appearance::MUTED),
         );
     }
+    let mut originals = None;
     for entry in messages {
-        let id = super::timeline::row_id(
-            &campfire_application::chat::room_actions::MessageTarget::from(&entry.message),
-        );
+        let original = entry.message.reply_to.as_ref().and_then(|target| {
+            let by_identity =
+                originals.get_or_insert_with(|| reply_sources(rows.iter().map(|row| &row.message)));
+            by_identity
+                .get(&(target.author_id.as_str(), target.message_id.as_str()))
+                .copied()
+                .or_else(|| state.chat_actions.original(target))
+        });
         entries = entries.push(
-            container(timeline_entry(state, entry, room_ready, density))
-                .id(id)
+            container(timeline_entry(state, entry, original, room_ready, density))
+                .id(entry.widget_id.clone())
                 .width(Length::Fill),
         );
     }
@@ -453,6 +472,7 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
 fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
     state: &'a MainWindow<Workspace, Exporter>,
     entry: &'a TimelineEntry,
+    original: Option<&'a RoomMessage>,
     room_ready: bool,
     density: ChatDensity,
 ) -> Element<'a, Message> {
@@ -497,13 +517,6 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         .spacing(f32::from(density.message_margin()))
         .width(Length::Fill);
     if let Some(target) = &message.reply_to {
-        let original = state
-            .timeline
-            .rows(&state.messages)
-            .iter()
-            .map(|entry| &entry.message)
-            .find(|original| target.matches(original))
-            .or_else(|| state.chat_actions.original(target));
         let loading = original.is_none() && !state.chat_actions.reference_known(target);
         details = details.push(
             chat_actions::reply_quote(original, copy.chat_actions, loading)
@@ -573,10 +586,10 @@ fn timeline_entry<'a, Workspace: RoomWorkspace, Exporter>(
         } else {
             state.member_avatars.get(&message.author_id).or_else(|| {
                 state.contacts.room_avatar(&message.author_id).filter(|_| {
-                    !state
+                    state
                         .members
-                        .iter()
-                        .any(|peer| peer.id == message.author_id && !peer.advertises_avatar)
+                        .find(&message.author_id)
+                        .is_none_or(|peer| peer.advertises_avatar)
                 })
             })
         };
@@ -744,7 +757,7 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
 ) -> Element<'a, Message> {
     let copy = state.copy;
     let mut members = column![].spacing(14);
-    for member in &state.members {
+    for member in state.members.iter() {
         let mut item = row![
             avatar(
                 &member.id,
@@ -753,15 +766,15 @@ fn participants<'a, Workspace: RoomWorkspace, Exporter>(
                 32.0
             ),
             column![
-                button(
-                    text(&member.name)
-                        .size(15)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                )
-                .padding(0)
-                .style(appearance::link)
-                .on_press_maybe(
-                    room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
+                tooltip(
+                    button(appearance::single_line(member.name.as_str(), 15.0))
+                        .padding(0)
+                        .style(appearance::link)
+                        .on_press_maybe(
+                            room_ready.then(|| Message::OpenProfileCard(Some(member.id.clone())))
+                        ),
+                    text(&member.name).size(14),
+                    tooltip::Position::Left,
                 ),
                 text(copy.settings.status.mode(member.presence.mode))
                     .size(12)

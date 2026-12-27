@@ -216,16 +216,31 @@ struct TileState {
     layer: std::cell::RefCell<Option<Box<dyn NativeLayer>>>,
 }
 
+impl TileState {
+    fn discard_raster(&self) {
+        self.staged_upload.borrow_mut().take();
+        self.raster.borrow_mut().select(None);
+    }
+
+    fn hide(&self) {
+        self.discard_raster();
+        // DirectComposition is not clipped by Iced's viewport.
+        #[cfg(windows)]
+        self.layer.borrow_mut().take();
+    }
+}
+
 struct StagedUpload {
     handle: image::Handle,
-    completion: std::sync::mpsc::SyncSender<Result<image::Allocation, ()>>,
+    completion: raster::Completion<image::Allocation>,
 }
 
 impl StagedUpload {
     fn lease(self, renderer: &mut Renderer) {
         iced::advanced::Renderer::allocate_image(renderer, &self.handle, move |result| {
-            // A closed tile drops the receiver, so late results release their lease.
-            let _ = self.completion.try_send(result.map_err(|_| ()));
+            if let Ok(allocation) = result {
+                self.completion.complete(allocation);
+            }
         });
     }
 }
@@ -261,10 +276,11 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
         let Event::Window(window::Event::RedrawRequested(now)) = event else {
             return;
         };
+        let state = tree.state.downcast_ref::<TileState>();
         if layout.bounds().intersection(viewport).is_none() {
+            state.hide();
             return;
         }
-        let state = tree.state.downcast_ref::<TileState>();
         // A final asynchronous raster upload may outlive the stream's last frame.
         if state.raster.borrow().is_pending() {
             shell.request_redraw_at(*now + Duration::from_micros(16_667));
@@ -297,17 +313,8 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
         let state = tree.state.downcast_ref::<TileState>();
         let bounds = layout.bounds();
         if bounds.intersection(viewport).is_none() {
-            // DirectComposition is not clipped by Iced's viewport. Detach the
-            // native visual when a retained widget moves entirely off-screen.
-            #[cfg(windows)]
-            state.layer.borrow_mut().take();
+            state.hide();
             return;
-        }
-        // The previous paint primed wgpu's RGBA upload path. Joining its pending
-        // work avoids allocate_image's fresh-image loader, which invalidates the
-        // layout of every window each time an animated image finishes loading.
-        if let Some(upload) = state.staged_upload.borrow_mut().take() {
-            upload.lease(renderer);
         }
         #[cfg(windows)]
         {
@@ -350,7 +357,7 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
                 Layer::Regular => paint_native(&[]),
                 Layer::NativeAboveChrome(chrome) => {
                     chrome.with_bounds(paint_native);
-                    state.raster.borrow_mut().select(None);
+                    state.discard_raster();
                     return;
                 }
                 Layer::RasterUnderChrome => {
@@ -360,11 +367,21 @@ impl<M> Widget<M, Theme, Renderer> for Tile<'_> {
             }
         }
         let Some(frame) = self.video.source.raster(self.peer) else {
-            state.raster.borrow_mut().select(None);
+            state.discard_raster();
             return;
         };
         let mut raster = state.raster.borrow_mut();
-        raster.select(Some(self.peer));
+        let changed = raster.select(Some(self.peer));
+        // The previous paint primed wgpu's RGBA upload path. Join only work for
+        // the current stream to avoid uploading an old tile after reordering.
+        if let Some(upload) = state.staged_upload.borrow_mut().take() {
+            if changed {
+                drop(upload);
+            } else {
+                upload.lease(renderer);
+            }
+            raster.poll();
+        }
         if let Some(completion) = raster.begin(frame.id) {
             let handle = image::Handle::from_rgba(frame.width, frame.height, frame.pixels);
             let upload = StagedUpload { handle, completion };

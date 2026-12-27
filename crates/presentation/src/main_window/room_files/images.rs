@@ -7,6 +7,11 @@ use iced::{
 };
 use std::collections::{HashMap, VecDeque};
 
+// A small panorama or icon need not occupy the cache slot of a 480×480 picture.
+// Keep the original worst-case RGBA pixel budget as well as an entry limit.
+const INLINE_PIXELS: u64 = 12 * 480 * 480;
+const MAX_INLINE_IMAGES: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::main_window) struct Source {
     pub(super) target: FileTarget,
@@ -18,7 +23,7 @@ pub(in crate::main_window) enum Action {
     Visible(SessionId, Source),
     Expand(SessionId, Source),
     Loaded(SessionId, Option<Picture>),
-    Hidden,
+    Hidden(SessionId, FileTarget),
 }
 #[derive(Debug, Clone)]
 pub(in crate::main_window) struct Picture {
@@ -126,8 +131,11 @@ impl Images {
                 source.file.sha256.clone(),
                 completed,
             ))
+            .on_hide(Message::Image(Action::Hidden(
+                session,
+                source.target.clone(),
+            )))
             .on_show(move |_| Message::Image(Action::Visible(session, source.clone())))
-            .on_hide(Message::Image(Action::Hidden))
             .anticipate(100.0)
             .into()
     }
@@ -173,6 +181,22 @@ impl Images {
         )
     }
 
+    fn cache_texture(&mut self, source: Source, picture: Picture) {
+        self.textures.push_back((source, picture));
+        let mut pixels = 0;
+        let keep = self
+            .textures
+            .iter()
+            .rev()
+            .take(MAX_INLINE_IMAGES)
+            .take_while(|(_, picture)| {
+                pixels += u64::from(picture.width) * u64::from(picture.height);
+                pixels <= INLINE_PIXELS
+            })
+            .count();
+        self.textures.drain(..self.textures.len() - keep);
+    }
+
     pub(super) fn update(
         &mut self,
         action: Action,
@@ -181,13 +205,17 @@ impl Images {
     ) -> Task<Message> {
         match action {
             Action::Visible(id, source) if Some(id) == session => {
-                if self.queue.len() < 64
+                if let Some(position) = self.textures.iter().position(|(other, _)| other == &source)
+                {
+                    if let Some(entry) = self.textures.remove(position) {
+                        self.textures.push_back(entry);
+                    }
+                } else if self.queue.len() < MAX_INLINE_IMAGES
                     && !self.queue.contains(&source)
                     && self
                         .active
                         .as_ref()
                         .is_none_or(|job| job.stale || job.source != source)
-                    && !self.textures.iter().any(|(other, _)| other == &source)
                     && !self
                         .sizes
                         .get(&source.file.id)
@@ -195,6 +223,9 @@ impl Images {
                 {
                     self.queue.push_back(source);
                 }
+            }
+            Action::Hidden(id, target) if Some(id) == session => {
+                self.queue.retain(|source| source.target != target);
             }
             Action::Expand(id, source) if Some(id) == session => {
                 self.viewer = Some((source, Viewer::Loading));
@@ -234,10 +265,7 @@ impl Images {
                                 ),
                             );
                             if let Some(picture) = picture {
-                                if self.textures.len() >= 12 {
-                                    self.textures.pop_front();
-                                }
-                                self.textures.push_back((source, picture));
+                                self.cache_texture(source, picture);
                             }
                         }
                     }
@@ -276,5 +304,92 @@ impl Images {
                 }),
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use campfire_application::chat::{room_actions::MessageTarget, room_files::ImageLoad};
+
+    struct PendingLoad;
+    impl AttachmentImages for PendingLoad {
+        fn load(&self, _: FileInfo, _: bool, _: ImageSize) -> ImageLoad {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn source(i: usize) -> Source {
+        Source {
+            target: FileTarget {
+                message: MessageTarget {
+                    author_id: "peer".into(),
+                    message_id: i.to_string(),
+                },
+                file_id: i.to_string(),
+            },
+            file: FileInfo {
+                id: i.to_string(),
+                name: "photo.png".into(),
+                size: 100,
+                sha256: "a".repeat(64),
+            },
+            own: false,
+        }
+    }
+
+    fn picture(edge: u32) -> Picture {
+        Picture {
+            width: edge,
+            height: edge,
+            handle: image::Handle::from_rgba(1, 1, vec![0u8; 4]),
+        }
+    }
+
+    #[test]
+    fn deleted_or_scrolled_away_images_do_not_consume_the_decode_queue() {
+        let session = SessionId::unique();
+        let mut images = Images::default();
+        for index in 0..3 {
+            let _task = images.update(
+                Action::Visible(session, source(index)),
+                Some(session),
+                &PendingLoad,
+            );
+        }
+        let first = images.active.as_ref().unwrap().ticket;
+        let _task = images.update(
+            Action::Hidden(session, source(1).target),
+            Some(session),
+            &PendingLoad,
+        );
+        images.invalidate(|target| *target == source(0).target);
+        let _task = images.update(
+            Action::Loaded(first, Some(picture(10))),
+            Some(session),
+            &PendingLoad,
+        );
+        assert!(images.textures.is_empty());
+        assert!(images.sizes.is_empty());
+        assert_eq!(images.active.as_ref().unwrap().source, source(2));
+        assert!(images.queue.is_empty());
+    }
+
+    #[test]
+    fn texture_budget_allows_small_images_and_keeps_recently_viewed_ones() {
+        let mut images = Images::default();
+        for index in 0..80 {
+            images.cache_texture(source(index), picture(40));
+        }
+        assert_eq!(images.textures.len(), MAX_INLINE_IMAGES);
+        let id = SessionId::unique();
+        let _task = images.update(Action::Visible(id, source(16)), Some(id), &PendingLoad);
+        images.cache_texture(source(80), picture(40));
+        assert!(images.textures.iter().any(|(s, _)| *s == source(16)));
+        assert!(!images.textures.iter().any(|(s, _)| *s == source(17)));
+        for index in 81..101 {
+            images.cache_texture(source(index), picture(480));
+        }
+        assert_eq!(images.textures.len(), 12);
     }
 }

@@ -17,6 +17,12 @@ impl Controller {
             let Some(session) = &mut self.room else {
                 return;
             };
+            // An event can carry one revision, including a replayed snapshot.
+            // Leave it in the bounded transport queue while storage catches up.
+            // Voice, video and the active write are still polled below.
+            if !session.message_changes.has_capacity() {
+                break;
+            }
             let event = match session.connection.try_room_event() {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,

@@ -158,15 +158,10 @@ pub(super) fn sidebar<Workspace: RoomWorkspace, Exporter>(
     let header = container(
         row![
             tooltip(
-                container(
-                    text(title)
-                        .size(16)
-                        .font(Font {
-                            weight: font::Weight::Semibold,
-                            ..Font::DEFAULT
-                        })
-                        .wrapping(Wrapping::None)
-                )
+                container(appearance::single_line(title, 16.0).font(Font {
+                    weight: font::Weight::Semibold,
+                    ..Font::DEFAULT
+                }))
                 .width(Length::Fill)
                 .clip(true),
                 text(title).size(13),
@@ -355,11 +350,10 @@ fn room_library<Workspace: RoomWorkspace, Exporter>(
         items = items.push(
             row![
                 button(
-                    container(
-                        text(unread_label(&room.title, unread))
-                            .size(13)
-                            .wrapping(Wrapping::None)
-                    )
+                    container(appearance::single_line(
+                        unread_label(&room.title, unread),
+                        13.0
+                    ))
                     .width(Length::Fill)
                     .clip(true)
                 )
@@ -543,7 +537,7 @@ fn channels<Workspace: RoomWorkspace, Exporter>(
                 let identity = row![
                     badge,
                     button(
-                        container(text(&member.name).size(12).wrapping(Wrapping::None))
+                        container(appearance::single_line(member.name.as_str(), 12.0))
                             .width(Length::Fill)
                             .clip(true)
                     )
@@ -658,15 +652,10 @@ fn account<Workspace: RoomWorkspace, Exporter>(
         row![
             appearance::avatar(name, name, state.account_avatar.as_ref(), 32.0),
             column![
-                button(
-                    text(name)
-                        .size(14)
-                        .font(Font {
-                            weight: font::Weight::Semibold,
-                            ..Font::DEFAULT
-                        })
-                        .wrapping(Wrapping::WordOrGlyph)
-                )
+                button(appearance::single_line(name, 14.0).font(Font {
+                    weight: font::Weight::Semibold,
+                    ..Font::DEFAULT
+                }))
                 .padding(0)
                 .style(appearance::quiet)
                 .on_press_maybe(input.then_some(Message::OpenProfileCard(None))),

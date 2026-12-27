@@ -158,6 +158,8 @@ pub enum RoomEvent {
     },
     /// Insert or replace a message by its authenticated author and message ID.
     Message(RoomMessage),
+    /// Change an existing record without adding it back to the recent tail.
+    MessageChanged(RoomMessage),
     Unread(crate::chat::unread::Room),
     Timeline {
         request: crate::chat::timeline::Request,

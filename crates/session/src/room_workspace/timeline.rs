@@ -1,9 +1,12 @@
 use super::{Controller, HistoryService, RoomEvent, Session, TextChannel};
+use crate::chat::{ChatMessage, MessageKey};
 use campfire_application::chat::timeline::{Anchor, Error, Request, Window};
-use campfire_infrastructure::history::rooms::HistoryRecord;
+use campfire_infrastructure::history::rooms::{HistoryRecord, Row};
 use campfire_networking::chat::replies::ReplyReference;
 use std::{
+    collections::HashMap,
     ops::Range,
+    sync::Arc,
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
@@ -20,12 +23,53 @@ struct Records {
 struct Reading {
     request: Request,
     receive: Receiver<Result<Records, Error>>,
+    page: PendingPage,
+}
+
+// A worker can still be reading the old journal when an edit or deletion
+// commits. Keep only the latest committed version for rows in this window.
+struct PendingPage {
+    rows: Arc<[Row]>,
+    replacements: HashMap<MessageKey, ChatMessage>,
+}
+
+impl PendingPage {
+    fn new(rows: &[Row]) -> Self {
+        Self {
+            rows: rows.into(),
+            replacements: HashMap::new(),
+        }
+    }
+
+    fn remember(&mut self, message: &ChatMessage) {
+        if self.rows.iter().any(|row| row.key.matches(message)) {
+            self.replacements
+                .insert(MessageKey::from(message), message.clone());
+        }
+    }
+
+    fn resolve(&mut self, record: ChatMessage) -> ChatMessage {
+        if self.replacements.is_empty() {
+            return record;
+        }
+        self.replacements
+            .remove(&MessageKey::from(&record))
+            .unwrap_or(record)
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Reads {
     active: Option<Reading>,
     pending: Option<Request>,
+}
+
+impl Reads {
+    pub(super) fn message_changed(&mut self, message: &ChatMessage) {
+        if let Some(reading) = &mut self.active {
+            reading.page.remember(message);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +122,8 @@ impl Session {
         let range = bounds(rows.len(), ordinal, direction);
         let has_older = range.start > 0;
         let has_newer = range.end < rows.len();
-        let rows = rows[range].to_vec();
+        let page = PendingPage::new(&rows[range]);
+        let rows = Arc::clone(&page.rows);
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("campfire-history-viewport".into())
@@ -98,7 +143,11 @@ impl Session {
                 let _ = send.send(result);
             })
             .map_err(|_| Error::Read)?;
-        Ok(Reading { request, receive })
+        Ok(Reading {
+            request,
+            receive,
+            page,
+        })
     }
 }
 
@@ -128,7 +177,7 @@ impl Controller {
                 Err(TryRecvError::Disconnected) => Err(Error::Read),
                 Err(TryRecvError::Empty) => return,
             };
-            let reading = session.timeline.active.take().expect("active history read");
+            let mut reading = session.timeline.active.take().expect("active history read");
             let result = result.map(|data| {
                 let has_newer = data.has_newer
                     || data.records.last().is_some_and(|last| {
@@ -144,7 +193,7 @@ impl Controller {
                     messages: data
                         .records
                         .into_iter()
-                        .map(|record| session.message_view(record.message))
+                        .map(|record| session.message_view(reading.page.resolve(record.message)))
                         .collect(),
                     has_older: data.has_older,
                     has_newer,
@@ -170,6 +219,41 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_archive_read_cannot_restore_an_edited_or_deleted_message() {
+        use crate::chat::revisions::{MessageChange, MessageOperation};
+        let author = "a".repeat(64);
+        let original: ChatMessage = serde_json::from_value(serde_json::json!({
+            "id": "b".repeat(32), "author": author, "name": "Pat",
+            "text": "first", "timestamp": 10
+        }))
+        .unwrap();
+        let mut index = campfire_networking::history::Index::default();
+        index.add(&original, Some(0), 10);
+        let mut page = PendingPage::new(index.rows(original.channel));
+        let mut current = original.clone();
+        let mut other = current.clone();
+        other.author = "d".repeat(64);
+        page.remember(&other);
+        assert!(page.replacements.is_empty());
+        for operation in [
+            MessageOperation::Edit {
+                text: "second".into(),
+            },
+            MessageOperation::Delete,
+        ] {
+            let change =
+                MessageChange::new(&current, &author, operation, "c".repeat(32), 11).unwrap();
+            change.apply_to(&author, &mut current).unwrap();
+            page.remember(&current);
+        }
+        assert_eq!(page.replacements.len(), 1);
+        assert_eq!(page.resolve(other).text, "first");
+        let latest = page.resolve(original);
+        assert!(latest.is_deleted());
+        assert!(latest.text.is_empty());
+    }
 
     #[test]
     fn archive_windows_overlap_both_edges_and_reach_the_entire_history() {

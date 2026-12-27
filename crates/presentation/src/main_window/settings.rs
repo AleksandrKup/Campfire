@@ -595,9 +595,16 @@ impl<Exporter> Panels<Exporter> {
                     .padding(12)
                     .width(184)
                     .height(Length::Fill)
-                    .style(appearance::sidebar),
+                    .style(
+                        |theme| appearance::sidebar(theme).border(iced::border::rounded(
+                            iced::border::bottom_left(appearance::DIALOG_RADIUS)
+                        ))
+                    ),
                     rule::vertical(1).style(appearance::rule_style),
-                    container(body).width(Length::Fill).height(Length::Fill),
+                    container(body)
+                        .padding(iced::Padding::new(0.0).bottom(12).right(8))
+                        .width(Length::Fill)
+                        .height(Length::Fill),
                 ]
                 .height(Length::Fill),
             ])

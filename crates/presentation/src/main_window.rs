@@ -54,6 +54,7 @@ mod room_files;
 mod room_management;
 mod room_state;
 mod room_status;
+mod roster;
 mod screen_share;
 mod settings;
 mod sidebar_resize;
@@ -269,7 +270,7 @@ pub fn run_main_window<
                     .map(|room| (room.id.clone(), room))
                     .collect(),
                 read_pending: None,
-                members: Vec::new(),
+                members: roster::Roster::default(),
                 member_avatars: HashMap::new(),
                 account_avatar: setup.local_avatar.map(appearance::DisplayAvatar::from),
                 time_zone: time_zone.clone(),
@@ -384,7 +385,7 @@ struct MainWindow<Workspace, Exporter> {
     profile_card: Option<profile_card::Panel>,
     unread: HashMap<String, campfire_application::chat::unread::Room>,
     read_pending: Option<(String, Option<TextChannel>)>,
-    members: Vec<RoomParticipant>,
+    members: roster::Roster,
     member_avatars: HashMap<String, appearance::DisplayAvatar>,
     account_avatar: Option<appearance::DisplayAvatar>,
     time_zone: jiff::tz::TimeZone,

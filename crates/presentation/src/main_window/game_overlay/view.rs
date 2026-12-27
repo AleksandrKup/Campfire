@@ -52,21 +52,18 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         rule::horizontal(1).style(move |_| appearance::rule_style(theme))
     ]
     .spacing(4);
-    let mut members: Vec<_> = state
+    let members = state
         .members
-        .iter()
-        .filter(|member| channel.is_some() && member.voice_channel == channel)
-        .collect();
-    members.sort_by_cached_key(|member| {
-        (
-            !speaking(member),
-            member.name.to_lowercase(),
-            member.id.as_str(),
-        )
-    });
-    let rows = overlay.visible_rows(members.len());
+        .by_name()
+        .filter(|member| channel.is_some() && member.voice_channel == channel);
+    let count = members.clone().count();
+    let rows = overlay.visible_rows(count);
+    let ordered = members
+        .clone()
+        .filter(|member| speaking(member))
+        .chain(members.filter(|member| !speaking(member)));
     let mut participants = Column::new();
-    for &member in members.iter().take(rows) {
+    for member in ordered.take(rows) {
         let suffix = if member.voice_activity.deafened {
             copy.sound_off
         } else if member.voice_activity.muted {
@@ -96,14 +93,19 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
                         },
                         ..Default::default()
                     }),
-                text(format!("{}{suffix}", member.name))
-                    .size(font_size)
-                    .wrapping(text::Wrapping::None)
-                    .color(if speaking(member) {
-                        appearance::ONLINE
+                appearance::single_line(
+                    if suffix.is_empty() {
+                        std::borrow::Cow::Borrowed(member.name.as_str())
                     } else {
-                        theme.palette().text
-                    }),
+                        std::borrow::Cow::Owned(format!("{}{suffix}", member.name))
+                    },
+                    font_size
+                )
+                .color(if speaking(member) {
+                    appearance::ONLINE
+                } else {
+                    theme.palette().text
+                }),
             ]
             .height(overlay.row_height())
             .align_y(Alignment::Center)
@@ -111,11 +113,11 @@ pub(in crate::main_window) fn view<Workspace, Exporter>(
         );
     }
     content = content.push(participants);
-    if members.is_empty() {
+    if count == 0 {
         content = content.push(text(copy.alone).size(12).color(appearance::MUTED));
-    } else if members.len() > rows {
+    } else if count > rows {
         content = content.push(
-            text((copy.more)(members.len() - rows))
+            text((copy.more)(count - rows))
                 .size(12)
                 .color(appearance::MUTED),
         );

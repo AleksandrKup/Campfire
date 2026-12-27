@@ -169,10 +169,20 @@ fn redraws_follow_the_visible_video_owner_and_stop_for_a_clipped_tile() {
     };
     let due = window::RedrawRequest::At(now + Duration::from_micros(16_667));
     assert_eq!(redraw(&mut tree, visible), due);
+    // A scrollable can update a clipped child without ever drawing it again.
+    let state = tree.state.downcast_ref::<TileState>();
+    state.raster.borrow_mut().select(Some("peer"));
+    *state.staged_upload.borrow_mut() = Some(StagedUpload {
+        handle: image::Handle::from_rgba(1, 1, vec![1, 2, 3, 255]),
+        completion: state.raster.borrow_mut().begin(1).unwrap(),
+    });
     assert_eq!(
         redraw(&mut tree, Rectangle { x: 640., ..visible }),
         window::RedrawRequest::Wait
     );
+    let state = tree.state.downcast_ref::<TileState>();
+    assert!(state.staged_upload.borrow().is_none());
+    assert!(!state.raster.borrow().is_pending());
     #[cfg(windows)]
     {
         struct Playing(&'static str);

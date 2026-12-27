@@ -21,13 +21,13 @@ use iced::{
     },
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-const MAX_LOCATED_FILES: usize = 256;
+const MAX_CACHED_FILES: usize = 256;
 
 #[derive(Clone, Copy)]
 pub struct RoomFilesCopy {
@@ -97,7 +97,7 @@ pub(super) struct State {
     selection: Option<Selection>,
     catalog: Option<Catalog>,
     transfers: HashMap<String, TrackedFile>,
-    inspected: VecDeque<(String, SessionId)>,
+    cache_order: VecDeque<(String, SessionId)>,
     uploads: Vec<OutgoingFile>,
     error: Option<FileError>,
 }
@@ -115,6 +115,7 @@ struct Catalog {
     query: String,
     page: Option<FilePage>,
     reading: Option<SessionId>,
+    deleted_while_reading: HashSet<MessageTarget>,
 }
 
 struct TrackedFile {
@@ -128,6 +129,22 @@ struct TrackedFile {
 }
 
 impl State {
+    // An operation gets a fresh ticket when restarted. Expiring an older cache
+    // entry for the same file must never cancel or hide the new transfer.
+    fn remember_cached_file(&mut self, id: String, ticket: SessionId) {
+        while self.cache_order.len() >= MAX_CACHED_FILES {
+            if let Some((old_id, old_ticket)) = self.cache_order.pop_front()
+                && self
+                    .transfers
+                    .get(&old_id)
+                    .is_some_and(|file| file.ticket == old_ticket)
+            {
+                self.transfers.remove(&old_id);
+            }
+        }
+        self.cache_order.push_back((id, ticket));
+    }
+
     pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
         if self.destination == destination {
             return;
@@ -136,7 +153,7 @@ impl State {
             != destination.as_ref().map(|room| room.session_id)
         {
             self.transfers.clear();
-            self.inspected.clear();
+            self.cache_order.clear();
             self.uploads.clear();
         }
         self.images.invalidate(|_| true);
@@ -211,12 +228,12 @@ impl State {
     }
 
     pub(super) fn update(&mut self, message: Message) -> Option<FileRequest> {
-        let Some(destination) = self.destination.as_ref() else {
+        if self.destination.is_none() {
             if matches!(message, Message::Dropped(_)) {
                 self.error = Some(FileError::DestinationChanged);
             }
             return None;
-        };
+        }
         let ticket = SessionId::unique();
         let action = match message {
             Message::Pick
@@ -312,16 +329,7 @@ impl State {
             Message::Inspect(view, target)
                 if self.view_id == Some(view) && !self.transfers.contains_key(&target.file_id) =>
             {
-                while self.inspected.len() >= MAX_LOCATED_FILES {
-                    if let Some((id, previous)) = self.inspected.pop_front()
-                        && self.transfers.get(&id).is_some_and(|file| {
-                            file.operation == FileOperation::Locate && file.ticket == previous
-                        })
-                    {
-                        self.transfers.remove(&id);
-                    }
-                }
-                self.inspected.push_back((target.file_id.clone(), ticket));
+                self.remember_cached_file(target.file_id.clone(), ticket);
                 self.transfers.insert(
                     target.file_id.clone(),
                     TrackedFile {
@@ -371,7 +379,7 @@ impl State {
         };
         self.error = None;
         Some(FileRequest {
-            destination: destination.clone(),
+            destination: self.destination.clone()?,
             ticket,
             action,
         })
@@ -388,6 +396,7 @@ impl State {
             && catalog.reading == Some(ticket)
         {
             catalog.reading = None;
+            catalog.deleted_while_reading.clear();
         }
         if let Some(file) = self
             .transfers
@@ -402,6 +411,8 @@ impl State {
                 file.retry_after = retry_lookup(error);
                 return;
             }
+            let id = file.target.file_id.clone();
+            self.remember_cached_file(id, ticket);
         }
         self.error = Some(error);
     }
@@ -455,9 +466,15 @@ impl State {
                 {
                     catalog.reading = None;
                     match result {
-                        Ok(page) => catalog.page = Some(page),
+                        Ok(mut page) => {
+                            page.entries.retain(|entry| {
+                                !catalog.deleted_while_reading.contains(&entry.message)
+                            });
+                            catalog.page = Some(page);
+                        }
                         Err(error) => self.error = Some(error),
                     }
+                    catalog.deleted_while_reading.clear();
                 }
             }
             FileUpdate::Automatic { target } => {
@@ -512,6 +529,10 @@ impl State {
                     if status == FileStatus::Downloaded && file.status != status {
                         self.images.invalidate(|candidate| candidate == &target);
                     }
+                    let finished = file.operation != FileOperation::Locate
+                        && file.ticket == event.ticket
+                        && active_transfer(file.status)
+                        && !active_transfer(status);
                     file.status = status;
                     file.retry_after = match status {
                         FileStatus::Failed {
@@ -520,6 +541,9 @@ impl State {
                         } => retry_lookup(error),
                         _ => None,
                     };
+                    if finished {
+                        self.remember_cached_file(target.file_id, event.ticket);
+                    }
                 }
             }
             _ => {}
@@ -534,9 +558,21 @@ impl State {
         self.images.update(action, self.view_id, backend)
     }
     pub(super) fn deleted(&mut self, message: &RoomMessage) {
-        self.images.invalidate(|target| {
-            target.message.author_id == message.author_id && target.message.message_id == message.id
-        });
+        self.forget_message(MessageTarget::from(message));
+    }
+
+    fn forget_message(&mut self, message: MessageTarget) {
+        self.images.invalidate(|target| target.message == message);
+        self.transfers
+            .retain(|_, file| file.target.message != message);
+        if let Some(catalog) = &mut self.catalog {
+            if let Some(page) = &mut catalog.page {
+                page.entries.retain(|entry| entry.message != message);
+            }
+            if catalog.reading.is_some() {
+                catalog.deleted_while_reading.insert(message);
+            }
+        }
     }
 
     fn select(&mut self, paths: Vec<PathBuf>) {
@@ -871,7 +907,9 @@ impl State {
                 );
             let preview = self
                 .view_id
-                .filter(|_| campfire_application::chat::room_files::supports_image(&file.name))
+                .filter(|_| {
+                    local && campfire_application::chat::room_files::supports_image(&file.name)
+                })
                 .map(|view_id| {
                     (
                         view_id,
@@ -898,10 +936,7 @@ impl State {
             let mut file_row = row![container(name).width(Length::Fill), text(size(file.size))]
                 .align_y(Alignment::Center)
                 .spacing(6);
-            let active = matches!(
-                status,
-                Some(FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving)
-            );
+            let active = status.is_some_and(active_transfer);
             if let Some(status) = status {
                 let label = match status {
                     FileStatus::Queued => Some(copy.queued.into()),
@@ -1015,6 +1050,13 @@ impl State {
         }
         rows.into()
     }
+}
+
+fn active_transfer(status: FileStatus) -> bool {
+    matches!(
+        status,
+        FileStatus::Queued | FileStatus::Downloading { .. } | FileStatus::Saving
+    )
 }
 
 fn retry_lookup(error: FileError) -> Option<Instant> {
@@ -1248,15 +1290,107 @@ mod tests {
             file_target("active"),
             FileOperation::Download,
         ));
-        for index in 0..MAX_LOCATED_FILES + 20 {
+        for index in 0..MAX_CACHED_FILES + 20 {
             state.update(Message::Inspect(
                 state.view_id.unwrap(),
                 file_target(&format!("file-{index}")),
             ));
         }
-        assert_eq!(state.inspected.len(), MAX_LOCATED_FILES);
-        assert_eq!(state.transfers.len(), MAX_LOCATED_FILES + 1);
+        assert_eq!(state.cache_order.len(), MAX_CACHED_FILES);
+        assert_eq!(state.transfers.len(), MAX_CACHED_FILES + 1);
         assert_eq!(state.transfers["active"].operation, FileOperation::Download);
+    }
+
+    #[test]
+    fn deleted_attachments_cannot_return_from_an_inflight_catalog_page() {
+        use campfire_application::chat::room_files::ArchivedFiles;
+        let mut state = State::default();
+        state.set_destination(Some(destination(TextChannel::General)));
+        let first = state.update(Message::List).unwrap();
+        let entry = ArchivedFiles {
+            message: file_target("file").message,
+            author: "Peer".into(),
+            channel: TextChannel::General,
+            timestamp: 1,
+            own: false,
+            files: vec![],
+            media: None,
+            media_payload: None,
+        };
+        let mut other = entry.clone();
+        other.message.author_id = "another".into();
+        let page = FilePage {
+            entries: vec![entry.clone(), other.clone()],
+            number: 0,
+            pages: 1,
+        };
+        let listed = |request: FileRequest| FileEvent {
+            destination: request.destination,
+            ticket: request.ticket,
+            update: FileUpdate::Listed(Ok(page.clone())),
+        };
+        state.apply(listed(first));
+        let refresh = state.update(Message::Find).unwrap();
+        state.forget_message(entry.message.clone());
+        let visible = |state: &State| {
+            state
+                .catalog
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .unwrap()
+                .entries
+                .clone()
+        };
+        assert_eq!(visible(&state), [other.clone()]);
+        state.apply(listed(refresh));
+        assert_eq!(visible(&state), [other]);
+        assert!(
+            state
+                .catalog
+                .as_ref()
+                .unwrap()
+                .deleted_while_reading
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn automatic_downloads_release_old_progress_without_evicting_a_retry() {
+        let mut state = State::default();
+        let destination = destination(TextChannel::General);
+        state.set_destination(Some(destination.clone()));
+        let download = |state: &mut State, target: FileTarget| {
+            let ticket = SessionId::unique();
+            for update in [
+                FileUpdate::Automatic {
+                    target: target.clone(),
+                },
+                FileUpdate::File {
+                    target,
+                    status: FileStatus::Downloaded,
+                },
+            ] {
+                state.apply(FileEvent {
+                    destination: destination.clone(),
+                    ticket,
+                    update,
+                });
+            }
+        };
+        let retried = file_target("retried");
+        download(&mut state, retried.clone());
+        let restart = state
+            .update(Message::File(retried, FileOperation::Download))
+            .unwrap();
+        for index in 0..MAX_CACHED_FILES + 30 {
+            download(&mut state, file_target(&format!("download-{index}")));
+        }
+        assert_eq!(state.transfers.len(), MAX_CACHED_FILES + 1);
+        assert_eq!(state.transfers["retried"].ticket, restart.ticket);
+        assert_eq!(state.transfers["retried"].status, FileStatus::Queued);
+        assert!(!state.transfers.contains_key("download-0"));
     }
 
     #[test]

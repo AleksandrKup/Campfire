@@ -100,6 +100,7 @@ pub(super) struct State {
     refresh_shared: bool,
     personal_pins: HashSet<MessageTarget>,
     context_loaded: bool,
+    resolved_revision: Option<u64>,
     loading_context: Option<u64>,
     context_retry: Option<Instant>,
     context_error: Option<ChatActionError>,
@@ -111,18 +112,21 @@ pub(super) const CONTEXT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 impl State {
     pub(super) fn refresh_context<'a>(
         &mut self,
-        messages: impl Iterator<Item = &'a RoomMessage>,
+        revision: u64,
+        messages: impl Iterator<Item = &'a RoomMessage> + Clone,
         workspace: &mut impl RoomWorkspace,
     ) {
-        self.refresh_context_with(messages, |action| workspace.chat_action(action));
+        self.refresh_context_with(revision, messages, |action| workspace.chat_action(action));
     }
 
     fn refresh_context_with<'a>(
         &mut self,
-        messages: impl Iterator<Item = &'a RoomMessage>,
+        revision: u64,
+        messages: impl Iterator<Item = &'a RoomMessage> + Clone,
         mut request: impl FnMut(ChatAction) -> Result<(), ChatActionError>,
     ) {
-        if self.pending
+        if self.resolved_revision == Some(revision)
+            || self.pending
             || self.loading_context.is_some()
             || self.dialog.is_some()
             || self
@@ -131,19 +135,28 @@ impl State {
         {
             return;
         }
-        let wanted: HashSet<_> = messages
-            .filter_map(|message| message.reply_to.clone())
+        let mut wanted: HashSet<_> = messages
+            .clone()
+            .filter_map(|message| message.reply_to.as_ref())
             .collect();
+        if !wanted.is_empty() {
+            let visible = super::chat::reply_sources(messages);
+            wanted.retain(|target| {
+                !visible.contains_key(&(target.author_id.as_str(), target.message_id.as_str()))
+            });
+        }
         self.references.retain(|target, _| wanted.contains(target));
         let mut missing: Vec<_> = wanted
             .into_iter()
             .filter(|target| !self.references.contains_key(target))
             .take(96)
+            .cloned()
             .collect();
         missing.sort_by(|left, right| {
             (&left.author_id, &left.message_id).cmp(&(&right.author_id, &right.message_id))
         });
         if self.context_loaded && missing.is_empty() {
+            self.resolved_revision = Some(revision);
             self.context_retry = None;
             self.context_error = None;
             return;
@@ -172,7 +185,7 @@ impl State {
     }
 
     pub(super) fn personally_pinned(&self, message: &RoomMessage) -> bool {
-        self.personal_pins.contains(&message.into())
+        !self.personal_pins.is_empty() && self.personal_pins.contains(&message.into())
     }
 
     pub(super) fn menu_anchor(&self) -> Option<Point> {
@@ -389,7 +402,9 @@ impl State {
     }
 
     pub(super) fn message_changed(&mut self, message: &RoomMessage) {
-        if let Some(original) = self.references.get_mut(&MessageTarget::from(message)) {
+        if !self.references.is_empty()
+            && let Some(original) = self.references.get_mut(&MessageTarget::from(message))
+        {
             *original = (!message.deleted).then(|| message.clone());
         }
         if message.deleted
@@ -860,6 +875,69 @@ mod tests {
     }
 
     #[test]
+    fn visible_quotes_do_not_read_disk_or_rescan_an_unchanged_timeline() {
+        let mut state = State {
+            context_loaded: true,
+            ..State::default()
+        };
+        let source = original();
+        let reply = RoomMessage {
+            id: "reply".into(),
+            reply_to: Some(target()),
+            ..original()
+        };
+        let rows = [source, reply];
+        state.refresh_context_with(10, rows.iter(), |_| panic!("source is on screen"));
+        state.refresh_context_with(
+            10,
+            rows.iter().inspect(|_| panic!("unchanged timeline")),
+            |_| unreachable!(),
+        );
+        let mut requested = Vec::new();
+        state.refresh_context_with(11, rows[1..].iter(), |action| {
+            let ChatAction::LoadContext { targets, .. } = action else {
+                unreachable!()
+            };
+            requested = targets;
+            Ok(())
+        });
+        assert_eq!(requested, vec![target()]);
+    }
+
+    #[test]
+    fn revisions_preserve_scroll_anchors_and_do_not_resurface_archived_messages() {
+        use super::super::{
+            chat::reply_sources,
+            timeline::{Arrival, Timeline},
+        };
+        let mut timeline = Timeline::default();
+        let mut recent = std::collections::VecDeque::new();
+        let zone = jiff::tz::TimeZone::UTC;
+        let mut other = original();
+        other.author_id = "other".into();
+        other.text = "Другая запись".into();
+        timeline.apply_message(&mut recent, original(), Arrival::Received, &zone, &[]);
+        timeline.apply_message(&mut recent, other, Arrival::Received, &zone, &[]);
+        let anchor = recent[0].widget_id.clone();
+        let mut edited = original();
+        edited.timestamp += 1;
+        edited.text = "Правка".into();
+        edited.edited = true;
+        timeline.apply_message(&mut recent, edited.clone(), Arrival::Revision, &zone, &[]);
+        assert_eq!(recent[0].widget_id, anchor);
+        let replies = reply_sources(recent.iter().map(|row| &row.message));
+        assert_eq!(replies[&("author", "original")].text, "Правка");
+        assert_eq!(replies[&("other", "original")].text, "Другая запись");
+        recent.pop_front();
+        timeline.apply_message(&mut recent, edited.clone(), Arrival::Revision, &zone, &[]);
+        edited.deleted = true;
+        edited.text.clear();
+        timeline.apply_message(&mut recent, edited, Arrival::Revision, &zone, &[]);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].message.text, "Другая запись");
+    }
+
+    #[test]
     fn referenced_original_and_personal_pin_survive_context_and_live_changes() {
         let mut state = State {
             loading_context: Some(1),
@@ -1034,7 +1112,7 @@ mod tests {
             anchor,
         });
         let mut request = None;
-        state.refresh_context_with(std::iter::empty(), |action| {
+        state.refresh_context_with(1, std::iter::empty(), |action| {
             request = Some(action);
             Ok(())
         });
@@ -1049,7 +1127,7 @@ mod tests {
         }));
         state.context_retry = Some(Instant::now());
         let mut retry = None;
-        state.refresh_context_with(std::iter::empty(), |action| {
+        state.refresh_context_with(1, std::iter::empty(), |action| {
             retry = Some(action);
             Ok(())
         });

@@ -25,6 +25,8 @@ use iced::{
 };
 use std::collections::{HashMap, HashSet};
 
+mod directory;
+use directory::FriendDirectory;
 const MESSAGES_PER_PAGE: usize = 80;
 
 #[derive(Clone, Copy)]
@@ -122,7 +124,7 @@ pub(super) struct LibraryView<'a> {
 #[derive(Default)]
 pub(super) struct Panel {
     open: bool,
-    friends: Vec<Friend>,
+    friends: FriendDirectory,
     search: String,
     avatars: std::collections::HashMap<String, appearance::DisplayAvatar>,
     online: HashSet<ContactId>,
@@ -245,7 +247,7 @@ impl Conversation {
 
 impl Panel {
     pub(super) fn friend_by_peer(&self, peer: &str) -> Option<&Friend> {
-        self.friends.iter().find(|friend| friend.room_peer == peer)
+        self.friends.by_peer(peer)
     }
 
     pub(super) fn voice_gain(&self, peer: &str) -> u16 {
@@ -410,7 +412,7 @@ impl Panel {
             }
             Message::Select(contact) | Message::Reload(contact) => {
                 let can_open = self.removal.is_none()
-                    && self.friends.iter().any(|friend| friend.id == contact)
+                    && self.friends.get(&contact).is_some()
                     && self.conversation.as_ref().is_none_or(|current| {
                         !current.busy() && (current.contact != contact || current.read_failed)
                     });
@@ -505,7 +507,8 @@ impl Panel {
                         Some((friend.room_peer.clone(), handle))
                     })
                     .collect();
-                let has_friend = |contact| friends.iter().any(|friend| friend.id == contact);
+                let friends = FriendDirectory::new(friends);
+                let has_friend = |contact| friends.get(&contact).is_some();
                 if self
                     .friend_menu
                     .is_some_and(|(contact, _)| !has_friend(contact))
@@ -647,62 +650,114 @@ impl Panel {
         library: LibraryView<'a>,
         width: f32,
     ) -> Element<'a, Message> {
+        let show_conversation = self.conversation.is_some() && !self.show_friend_list;
+        let split = show_conversation && width >= 760.0;
+        let padding = if width >= 600.0 { 24 } else { 12 };
+        let missed_calls = if width >= 470.0 {
+            button(text(missed_label).size(13))
+                .style(appearance::quiet)
+                .padding([8, 12])
+                .on_press(Message::MissedCalls)
+                .into()
+        } else {
+            appearance::icon_button(
+                appearance::Icon::Phone,
+                appearance::TEXT,
+                missed_label,
+                Some(Message::MissedCalls),
+            )
+        };
+        let header = row![
+            text(copy.friends).size(25).font(Font {
+                weight: font::Weight::Semibold,
+                ..Font::DEFAULT
+            }),
+            space::horizontal(),
+            missed_calls,
+            appearance::icon_button(
+                appearance::Icon::Close,
+                appearance::MUTED,
+                copy.close,
+                Some(Message::Close)
+            )
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        let body: Element<'_, Message> = if split {
+            row![
+                self.friend_list(copy, call_label, library, width, true),
+                container(self.conversation_view(copy, web, call_label, library.members, false))
+                    .padding(16)
+                    .style(|theme| appearance::card(theme, 12.0))
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .spacing(16)
+            .height(Length::Fill)
+            .into()
+        } else if show_conversation {
+            self.conversation_view(copy, web, call_label, library.members, true)
+        } else {
+            self.friend_list(copy, call_label, library, width, false)
+        };
+        let mut page = column![header, body]
+            .spacing(14)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if let Some(error) = self.error {
+            page = page.push(text(match error {
+                Error::Queue(_) => copy.queue_unavailable,
+                Error::ReadHistory => copy.history_failed,
+                Error::InvalidMessage | Error::Send => copy.send_failed,
+                error => (copy.management_error)(error),
+            }));
+        }
+        if let Some(result) = &self.management_result {
+            page = page.push(text(match result {
+                Ok(()) => copy.management_saved,
+                Err(error) => (copy.management_error)(*error),
+            }));
+        }
+        container(container(page).max_width(if split { 1280 } else { 720 }))
+            .padding(padding)
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn friend_list<'a>(
+        &'a self,
+        copy: ContactsCopy,
+        call_label: &'static str,
+        library: LibraryView<'a>,
+        width: f32,
+        split: bool,
+    ) -> Element<'a, Message> {
         let enabled = self.removal.is_none()
             && self
                 .conversation
                 .as_ref()
                 .is_none_or(|conversation| !conversation.busy());
-        let show_conversation = self.conversation.is_some() && !self.show_friend_list;
-        let split = show_conversation && width >= 760.0;
-        let padding = if width >= 600.0 { 24 } else { 12 };
         let list_width = (width * 0.34).clamp(244.0, 360.0);
         let show_call_label = !split && width >= 470.0;
         let mut friends = column![].spacing(8).width(Length::Fill);
         if !self.requests.is_empty() {
             friends = friends.push(self.requests_view(copy));
         }
-        let effective_online: HashSet<_> = self
-            .friends
-            .iter()
-            .filter(|friend| {
-                self.online.contains(&friend.id)
-                    || (self.presence.get(&friend.id).is_none_or(|presence| {
-                        presence.mode != campfire_application::profile::status::Mode::Invisible
-                    }) && library
-                        .members
-                        .iter()
-                        .any(|member| !member.local && member.id == friend.room_peer))
-            })
-            .map(|friend| friend.id)
-            .collect();
-        let visible = visible_friends(
-            &self.friends,
-            &effective_online,
-            library.preferences,
-            &self.search,
-        );
+        let mut visible = self
+            .visible_friends(library.members, library.preferences)
+            .peekable();
         if self.friends.is_empty() {
             if self.requests.is_empty() {
                 friends = friends.push(empty_list(copy.no_friends));
             }
-        } else if visible.is_empty() {
+        } else if visible.peek().is_none() {
             friends = friends.push(empty_list(library.copy.no_friends_found));
         }
-        for friend in visible {
-            let online = effective_online.contains(&friend.id);
+        for (friend, presence) in visible {
+            let online = presence.is_some();
             let favorite = library.preferences.favorite_friends.contains(&friend.id);
-            let presence = if self.online.contains(&friend.id) {
-                self.presence.get(&friend.id)
-            } else if online {
-                library
-                    .members
-                    .iter()
-                    .find(|member| !member.local && member.id == friend.room_peer)
-                    .map(|member| &member.presence)
-            } else {
-                None
-            };
-            let selected = show_conversation
+            let selected = split
                 && self
                     .conversation
                     .as_ref()
@@ -860,36 +915,6 @@ impl Panel {
             }
         }
 
-        let missed_calls = if width >= 470.0 {
-            button(text(missed_label).size(13))
-                .style(appearance::quiet)
-                .padding([8, 12])
-                .on_press(Message::MissedCalls)
-                .into()
-        } else {
-            appearance::icon_button(
-                appearance::Icon::Phone,
-                appearance::TEXT,
-                missed_label,
-                Some(Message::MissedCalls),
-            )
-        };
-        let header = row![
-            text(copy.friends).size(25).font(Font {
-                weight: font::Weight::Semibold,
-                ..Font::DEFAULT
-            }),
-            space::horizontal(),
-            missed_calls,
-            appearance::icon_button(
-                appearance::Icon::Close,
-                appearance::MUTED,
-                copy.close,
-                Some(Message::Close)
-            )
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
         let list = column![
             text_input(library.copy.find_friend, &self.search)
                 .style(appearance::fields::text_input)
@@ -931,46 +956,7 @@ impl Panel {
             Length::Fill
         })
         .height(Length::Fill);
-        let body: Element<'_, Message> = if split {
-            row![
-                list,
-                container(self.conversation_view(copy, web, call_label, &effective_online, false))
-                    .padding(16)
-                    .style(|theme| appearance::card(theme, 12.0))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            ]
-            .spacing(16)
-            .height(Length::Fill)
-            .into()
-        } else if show_conversation {
-            self.conversation_view(copy, web, call_label, &effective_online, true)
-        } else {
-            list.into()
-        };
-        let mut page = column![header, body]
-            .spacing(14)
-            .width(Length::Fill)
-            .height(Length::Fill);
-        if let Some(error) = self.error {
-            page = page.push(text(match error {
-                Error::Queue(_) => copy.queue_unavailable,
-                Error::ReadHistory => copy.history_failed,
-                Error::ContactUnavailable | Error::InvalidMessage | Error::Send => copy.send_failed,
-                error => (copy.management_error)(error),
-            }));
-        }
-        if let Some(result) = &self.management_result {
-            page = page.push(text(match result {
-                Ok(()) => copy.management_saved,
-                Err(error) => (copy.management_error)(*error),
-            }));
-        }
-        container(container(page).max_width(if split { 1280 } else { 720 }))
-            .padding(padding)
-            .center_x(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        list.into()
     }
 
     pub(super) fn context_menu<'a>(
@@ -980,12 +966,8 @@ impl Panel {
         library: LibraryView<'a>,
     ) -> Option<(Element<'a, Message>, Point)> {
         let (contact, point) = self.friend_menu?;
-        let friend = self.friends.iter().find(|friend| friend.id == contact)?;
-        let available = self.online.contains(&contact)
-            || library
-                .members
-                .iter()
-                .any(|member| member.id == friend.room_peer);
+        let friend = self.friends.get(&contact)?;
+        let available = self.friend_available(friend, library.members);
         let action = |icon, label, message| {
             button(
                 row![
@@ -1048,6 +1030,14 @@ impl Panel {
                 .into(),
             point,
         ))
+    }
+
+    pub(super) fn escape_action(&self) -> Message {
+        if self.friend_menu.is_some() {
+            Message::DismissFriendMenu
+        } else {
+            Message::Close
+        }
     }
 
     pub(super) fn dismiss_menu(&mut self) {
@@ -1139,7 +1129,7 @@ impl Panel {
         copy: ContactsCopy,
         web: &'a super::chat_web::Panel,
         call_label: &'static str,
-        online: &HashSet<ContactId>,
+        members: &[campfire_application::contacts::RoomParticipant],
         show_back: bool,
     ) -> Element<'a, Message> {
         let Some(conversation) = &self.conversation else {
@@ -1147,11 +1137,9 @@ impl Panel {
                 .center(Length::Fill)
                 .into();
         };
-        let name = self
-            .friends
-            .iter()
-            .find(|friend| friend.id == conversation.contact)
-            .map_or(copy.direct_messages, |friend| friend.name.as_str());
+        let friend = self.friends.get(&conversation.contact);
+        let name = friend.map_or(copy.direct_messages, |friend| friend.name.as_str());
+        let available = friend.is_some_and(|friend| self.friend_available(friend, members));
         let mut page = column![
             row![
                 show_back.then(|| appearance::icon_button(
@@ -1168,7 +1156,7 @@ impl Panel {
                     appearance::Icon::Phone,
                     appearance::ONLINE,
                     call_label,
-                    (self.removal.is_none() && online.contains(&conversation.contact))
+                    (self.removal.is_none() && available)
                         .then_some(Message::Call(conversation.contact)),
                 ),
                 appearance::icon_button(
@@ -1376,35 +1364,6 @@ fn empty_list(label: &'static str) -> Element<'static, Message> {
         .center_x(Length::Fill)
         .style(|theme| appearance::card(theme, 12.0))
         .into()
-}
-
-fn visible_friends<'a>(
-    friends: &'a [Friend],
-    online: &HashSet<ContactId>,
-    preferences: &library::Preferences,
-    search: &str,
-) -> Vec<&'a Friend> {
-    let search = search.trim().to_lowercase();
-    let mut visible: Vec<_> = friends
-        .iter()
-        .filter(|friend| {
-            friend.name.to_lowercase().contains(&search)
-                && match preferences.friend_filter {
-                    FriendFilter::All => true,
-                    FriendFilter::Online => online.contains(&friend.id),
-                    FriendFilter::Favorites => preferences.favorite_friends.contains(&friend.id),
-                }
-        })
-        .collect();
-    visible.sort_by_cached_key(|friend| {
-        (
-            !online.contains(&friend.id),
-            !preferences.favorite_friends.contains(&friend.id),
-            friend.name.to_lowercase(),
-            friend.id,
-        )
-    });
-    visible
 }
 
 #[cfg(test)]

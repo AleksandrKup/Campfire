@@ -22,7 +22,7 @@ pub enum SaveEvent<R: Reply> {
 }
 
 #[derive(Debug)]
-struct HistoryBusy;
+pub(super) struct HistoryBusy;
 impl std::fmt::Display for HistoryBusy {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("История изменилась во время сохранения")
@@ -108,6 +108,16 @@ impl<R: Reply> Drop for MessageChangeJob<R> {
     }
 }
 
+// Read only the identity on the common path. Decoding the full JSON tree,
+// reply and attachment metadata for every unrelated row stalls large chats.
+#[derive(serde::Deserialize)]
+struct RecordIdentity<'a> {
+    #[serde(borrow)]
+    author: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    id: std::borrow::Cow<'a, str>,
+}
+
 fn save_change<R: Reply>(
     storage: &HistoryStorage<R>,
     room_id: &str,
@@ -118,24 +128,30 @@ fn save_change<R: Reply>(
     before_replace: impl FnOnce(),
 ) -> Result<ChatMessage<R>> {
     change.validate()?;
+    if let Some(message) = storage.revise_pending(room_id, author, change, cancelled)? {
+        return Ok(message);
+    }
     let mut saved: Option<ChatMessage<R>> = None;
     let result = rewrite_room(
         storage,
         room_id,
         cancelled,
         |bytes| {
+            let Ok(identity) = serde_json::from_slice::<RecordIdentity<'_>>(bytes) else {
+                return Ok(RecordChange::Keep);
+            };
+            if identity.author != author || identity.id != change.message_id.as_str() {
+                return Ok(RecordChange::Keep);
+            }
             let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
                 return Ok(RecordChange::Keep);
             };
             if !value.is_object() {
                 return Ok(RecordChange::Keep);
             }
-            let Ok(mut message) = serde_json::from_value::<ChatMessage<R>>(value.clone()) else {
+            let Ok(mut message) = serde_json::from_slice::<ChatMessage<R>>(bytes) else {
                 return Ok(RecordChange::Keep);
             };
-            if message.author != author || message.id != change.message_id {
-                return Ok(RecordChange::Keep);
-            }
             let changed = change.apply_to(author, &mut message)?;
             if let Some(previous) = &mut saved {
                 previous.merge_revision(&message)?;

@@ -53,7 +53,12 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
 
     pub(super) fn set_confirmed_voice(&mut self, voice: VoiceState) {
         self.voice = voice;
-        if let Some(local) = self.members.iter_mut().find(|member| member.local) {
+        if let Some(local) = self
+            .members
+            .for_voice_update()
+            .iter_mut()
+            .find(|member| member.local)
+        {
             local.sync_local_voice(voice);
         }
     }
