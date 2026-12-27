@@ -128,6 +128,8 @@ where
                 }
                 if delay.observe(now, statistics.rtt) {
                     pressure.record_delay();
+                } else if delay.began_rising(now) {
+                    pressure.record_queue_rise();
                 }
                 pressure.observe_path_rtt(now, statistics.rtt);
                 pressure.observe_bandwidth(now, statistics.bandwidth_estimate);

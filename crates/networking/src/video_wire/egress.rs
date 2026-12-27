@@ -20,6 +20,10 @@ pub struct VideoEgressFeedback {
     #[serde(default)]
     pub local_preview: bool,
     pub blocked_writes: u64,
+    /// Edge signal for withdrawing a recent upward probe. This is separate
+    /// from sustained delay, which can reduce an established target.
+    #[serde(default)]
+    pub queue_rises: u64,
     pub delay_samples: u64,
     pub loss_samples: u64,
     pub high_latency_path_active: bool,
@@ -58,6 +62,7 @@ pub struct VideoSendPressure {
     audience: Mutex<Audience>,
     demand_changed: tokio::sync::Notify,
     blocked_writes: AtomicU64,
+    queue_rises: AtomicU64,
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
     last_high_latency: Mutex<Option<Instant>>,
@@ -88,6 +93,8 @@ impl VideoSendPressure {
             .map(|bps| (Instant::now(), bps));
         self.blocked_writes
             .store(feedback.blocked_writes, Ordering::Relaxed);
+        self.queue_rises
+            .store(feedback.queue_rises, Ordering::Relaxed);
         self.delay_samples
             .store(feedback.delay_samples, Ordering::Relaxed);
         self.loss_samples
@@ -164,6 +171,7 @@ impl VideoSendPressure {
             hevc_compatible: audience.hevc_compatible,
             local_preview: audience.local_preview,
             blocked_writes: pressure.blocked_writes,
+            queue_rises: self.queue_rises.load(Ordering::Relaxed),
             delay_samples: pressure.delay_samples,
             loss_samples: pressure.loss_samples,
             high_latency_path_active: self.high_latency_path_active(Instant::now()),
@@ -214,6 +222,10 @@ impl VideoSendPressure {
         self.blocked_writes.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(super) fn record_queue_rise(&self) {
+        self.queue_rises.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(super) fn record_delay(&self) {
         self.delay_samples.fetch_add(1, Ordering::Relaxed);
     }
@@ -256,6 +268,10 @@ impl VideoPathDelay {
     pub(super) fn needs_sample(&self, now: Instant) -> bool {
         self.previous_sample
             .is_none_or(|(sampled, _)| now.saturating_duration_since(sampled) >= RTT_SAMPLE_PERIOD)
+    }
+
+    pub(super) fn began_rising(&self, now: Instant) -> bool {
+        self.elevated_since == Some(now)
     }
 
     pub(super) fn observe(&mut self, now: Instant, round_trip: Duration) -> bool {
@@ -363,9 +379,17 @@ pub(super) mod test_support {
         assert!(delay.needs_sample(now + ms(125)));
         assert!(!delay.observe(now + ms(125), ms(46)));
         assert!(!delay.observe(now + ms(250), ms(47)));
+        assert!(delay.began_rising(now + ms(250)));
+        let sender = VideoSendPressure::default();
+        let capture = VideoSendPressure::default();
+        sender.record_queue_rise();
+        capture.update_from_client(sender.feedback());
+        assert_eq!(capture.feedback().queue_rises, 1);
+        assert_eq!(capture.feedback().delay_samples, 0);
         assert!(!delay.observe(now + ms(375), ms(40)));
         assert!(!delay.observe(now + ms(500), ms(53)));
         assert!(!delay.observe(now + ms(625), ms(51)));
+        assert!(!delay.began_rising(now + ms(625)));
         assert!(delay.observe(now + ms(750), ms(49)));
         assert!(!delay.observe(now + ms(2800), ms(125)));
         assert!(!delay.observe(now + ms(3100), ms(149)));
