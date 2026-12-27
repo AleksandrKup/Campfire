@@ -131,16 +131,45 @@ pub(crate) fn viewer_lists_follow_each_publisher_and_clear_on_unwatch_disconnect
     drop(alice);
     wait_for_viewers(&host, host_id, true, &[bob_id]);
     assert_eq!(host.video_send_pressure.feedback().viewers, 1);
-    set_sharing(&host, false);
+    let (cleared, mut receipt) = tokio::sync::oneshot::channel();
+    host.commands
+        .blocking_send(Command::ShareStopped {
+            presence: Presence::default(),
+            cleared,
+        })
+        .unwrap();
+    wait_for_viewers(&host, host_id, false, &[]);
+    receipt
+        .try_recv()
+        .expect("the actor must confirm the stop before publishing the local update");
+    assert_eq!(host.video_send_pressure.feedback().viewers, 0);
     wait_for_members(&bob, |members| {
         has_viewers(members, host_id, false, &[])
             && members.iter().any(|member| {
                 member.address.id == host_id && member.presence.stream_pressure().is_none()
             })
     });
+    // Simulate a delayed subscription for the old broadcast. The following
+    // presence uses the same ordered control stream and marks its delivery.
+    watch(&bob, host_id, true);
+    bob.commands
+        .blocking_send(Command::Presence(Presence {
+            display_name: Some("Bob after stop".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    wait_for_members(&host, |members| {
+        members
+            .iter()
+            .any(|member| member.address.id == bob_id && member.name == "Bob after stop")
+    });
     assert_eq!(host.video_send_pressure.feedback().viewers, 0);
     set_sharing(&host, true);
     wait_for_viewers(&bob, host_id, true, &[]);
+    watch(&bob, host_id, true);
+    wait_for_viewers(&host, host_id, true, &[bob_id]);
+    set_sharing(&host, false);
+    wait_for_viewers(&host, host_id, false, &[]);
     bob.stop_and_wait().unwrap();
     host.stop_and_wait().unwrap();
     drop((bob, host));

@@ -218,23 +218,51 @@ impl Sharing {
                         counters
                             .height
                             .store(encoded_size.height.into(), Ordering::Relaxed);
+                        // Some capture backends don't repeat a static desktop. Keep the
+                        // latest surface, never a queue of historical frames.
+                        let mut last_surface = None;
                         loop {
                             let capture_started = Instant::now();
-                            let frame = tokio::select! {
-                                _=stopped.changed() => return Ok(()),
-                                frame=capture.read() => frame.map_err(source_failure)?,
+                            let (frame, replaying) = tokio::select! {
+                                biased;
+                                _ = stopped.changed() => return Ok(()),
+                                frame = capture.read() => {
+                                    let frame = frame.map_err(source_failure)?;
+                                    if let Some(frame) = &frame {
+                                        counters.record_capture_wait(capture_started.elapsed());
+                                        counters.record_capture();
+                                        anyhow::ensure!(
+                                            frame.size() == source_size,
+                                            "Размер источника изменился"
+                                        );
+                                    }
+                                    (frame, false)
+                                },
+                                _ = async {
+                                    send_pressure.wait_for_video_request(keyframe_request).await;
+                                    // Give a moving source two frame intervals to supply a fresher
+                                    // image. Only a stalled source needs a replay with a new timeline.
+                                    tokio::time::sleep(std::time::Duration::from_millis(70)).await;
+                                }, if last_surface.is_some() && waiting.is_none() => (last_surface.take(), true),
                             };
                             let packets = if let Some(frame) = frame {
-                                counters.record_capture_wait(capture_started.elapsed());
-                                counters.record_capture();
+                                let feedback = send_pressure.feedback();
+                                if waiting.is_none() && !feedback.video_requested() {
+                                    // Do not drain queued predictions to a new audience.
+                                    encoder = None;
+                                    last_surface = Some(frame);
+                                    continue;
+                                }
+                                drop(last_surface.take());
+                                if replaying {
+                                    encoder = None;
+                                }
+                                if encoder.is_none() && waiting.is_none() {
+                                    adaptive.reset_samples(Instant::now(), feedback);
+                                }
                                 let encoding_started = Instant::now();
                                 let _encoding = progress.begin();
-                                anyhow::ensure!(
-                                    frame.size() == source_size,
-                                    "Размер источника изменился"
-                                );
                                 let frame = quality::resize_frame(frame, encoded_size)?;
-                                let feedback = send_pressure.feedback();
                                 let compatible = feedback.hevc_compatible;
                                 let selected_mode = match quality.encoder {
                                     campfire_application::screen_share::EncoderMode::Automatic if compatible && !hevc_encoder_failed => campfire_application::screen_share::EncoderMode::HardwareHevc,
@@ -273,7 +301,6 @@ impl Sharing {
                                 };
                                 let selected_mode = if hevc_encoder_failed && quality.encoder == campfire_application::screen_share::EncoderMode::Automatic { campfire_application::screen_share::EncoderMode::Hardware } else { selected_mode };
                                 if waiting.is_none() {
-                                    let feedback = send_pressure.feedback();
                                     adaptive.adjust_encoder(
                                         active_encoder,
                                         &counters,
@@ -289,7 +316,6 @@ impl Sharing {
                                         },
                                     ).map_err(encoder_failure)?;
                                     if feedback.keyframe_request != keyframe_request {
-                                        keyframe_request = feedback.keyframe_request;
                                         active_encoder.request_keyframe();
                                     }
                                 }
@@ -306,6 +332,8 @@ impl Sharing {
                                     }
                                     Err(error) => return Err(encoder_failure(error).into()),
                                 };
+                                keyframe_request = feedback.keyframe_request;
+                                last_surface = Some(frame);
                                 counters.record_encode_time(encoding_started.elapsed());
                                 packets
                             } else {
@@ -422,6 +450,7 @@ pub(crate) mod tests {
         );
 
         let (sender, mut packets) = tokio::sync::mpsc::channel(8);
+        let pressure = Arc::new(VideoSendPressure::default());
         let mut pending = Sharing::prepare(
             Source::Display(None),
             sender,
@@ -432,7 +461,7 @@ pub(crate) mod tests {
                 minimum_bitrate_mbps: 2,
                 bitrate_limit_mbps: Some(5),
             },
-            Arc::default(),
+            pressure.clone(),
             &Arc::default(),
         );
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -441,6 +470,17 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let sharing = pending.activate();
+        let initial = tokio::time::timeout(Duration::from_secs(3), packets.recv())
+            .await?
+            .context("No activation sample")?;
+        anyhow::ensure!(EncodedVideoPacket::parse(initial)?.keyframe);
+        anyhow::ensure!(
+            tokio::time::timeout(Duration::from_millis(300), packets.recv())
+                .await
+                .is_err(),
+            "Encoding continued without a viewer or a local preview"
+        );
+        pressure.set_local_preview(true);
         let player = Player::new();
         let mut presented = 0;
         while presented < 10

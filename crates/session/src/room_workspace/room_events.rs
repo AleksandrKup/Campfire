@@ -547,9 +547,8 @@ impl Session {
             return;
         }
         if self
-            .connection
-            .commands()
-            .try_send_with(&mut || {
+            .sharing
+            .publish_presence(self.connection.commands(), || {
                 let mut profile = settings.profile_presence.clone();
                 profile.activity = activity.map(str::to_owned);
                 let mut presence = Presence::profile_update(
@@ -560,15 +559,10 @@ impl Session {
                     speaking,
                 );
                 presence.hevc_decode = hevc_decode;
-                presence.sharing = capture.0;
-                presence.system_audio = capture.1;
-                self.sharing.fill_media_report(&mut presence);
-                Command::Presence(presence)
+                presence
             })
-            .is_ok()
         {
             self.published_voice = Some(advertised);
-            self.sharing.advertised = capture;
             self.sharing.hevc_advertised = Some(hevc_decode);
             self.sharing.telemetry_sent();
             if named_room.is_some() {

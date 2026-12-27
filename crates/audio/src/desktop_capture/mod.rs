@@ -62,16 +62,40 @@ pub struct Capture {
     dropped_packets: Arc<AtomicU64>,
 }
 impl Capture {
-    pub fn start(source: PreparedSource, sender: tokio::sync::mpsc::Sender<Bytes>) -> Self {
+    pub fn start(
+        source: PreparedSource,
+        sender: tokio::sync::mpsc::Sender<Bytes>,
+        audience: impl Fn() -> Option<u64> + Send + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let (error_sender, errors) = mpsc::channel();
         let dropped_packets = Arc::new(AtomicU64::new(0));
         let capture_drops = dropped_packets.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(error) = run(source, sender, flag, capture_drops) {
-                eprintln!("screen audio: {error:#}");
-                let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
+            let source = Arc::new(source);
+            while !flag.load(Ordering::Relaxed) && !sender.is_closed() {
+                let Some(epoch) = audience() else {
+                    std::thread::park_timeout(std::time::Duration::from_millis(40));
+                    continue;
+                };
+                let active = || {
+                    !flag.load(Ordering::Relaxed)
+                        && !sender.is_closed()
+                        && audience() == Some(epoch)
+                };
+                // A new audience starts a fresh device session. No PCM, mixer backlog
+                // or application monitoring survives a stretch without any viewers.
+                if let Err(error) = run(
+                    source.clone(),
+                    sender.clone(),
+                    &active,
+                    capture_drops.clone(),
+                ) {
+                    eprintln!("screen audio: {error:#}");
+                    let _ = error_sender.send(format!("Звук демонстрации недоступен: {error:#}"));
+                    break;
+                }
             }
         });
         Self {
@@ -86,6 +110,7 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -109,9 +134,9 @@ fn submit_packet(
 
 #[cfg(windows)]
 fn run(
-    source: PreparedSource,
+    source: Arc<PreparedSource>,
     sender: tokio::sync::mpsc::Sender<Bytes>,
-    stop: Arc<AtomicBool>,
+    active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
     use std::collections::VecDeque;
@@ -144,11 +169,11 @@ fn run(
     let mut sequence = 0u64;
     client.start_stream()?;
     let result = (|| -> Result<()> {
-        while !stop.load(Ordering::Relaxed) {
+        while active() {
             while capture.get_next_packet_size()?.unwrap_or(0) > 0 {
                 capture.read_from_device_to_deque(&mut queue)?;
             }
-            while queue.len() >= 240 * 2 * 4 {
+            while queue.len() >= 240 * 2 * 4 && active() {
                 let mut packet = Vec::with_capacity(980);
                 packet.extend_from_slice(b"CFA2");
                 packet.extend_from_slice(&session.to_be_bytes());
@@ -164,7 +189,7 @@ fn run(
                     packet.extend_from_slice(&((sample * 32767.0) as i16).to_le_bytes());
                 }
                 sequence += 1;
-                if !submit_packet(&sender, packet, &dropped_packets) {
+                if !active() || !submit_packet(&sender, packet, &dropped_packets) {
                     return Ok(());
                 }
             }
@@ -186,7 +211,11 @@ mod fixture_cases {
 
     pub fn system_audio_capture_starts_and_stops_without_microphone() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
-        let capture = Capture::start(CaptureSource::AllApplications.prepare().unwrap(), sender);
+        let capture = Capture::start(
+            CaptureSource::AllApplications.prepare().unwrap(),
+            sender,
+            || Some(1),
+        );
         std::thread::sleep(std::time::Duration::from_millis(750));
         assert!(
             capture.errors.try_recv().is_err(),

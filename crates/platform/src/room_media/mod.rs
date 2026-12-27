@@ -86,8 +86,14 @@ impl platform::Media for DesktopMedia {
 }
 
 fn start_audio(source: PreparedSource, connection: &RoomConnection) -> platform::AudioStart {
-    let sender = connection.sharing_output().1.clone();
-    Box::new(move || Box::new(Capture::start(source, sender)))
+    let (_, audio, pressure) = connection.sharing_output();
+    let sender = audio.clone();
+    let pressure = pressure.clone();
+    Box::new(move || {
+        Box::new(Capture::start(source, sender, move || {
+            pressure.audio_audience()
+        }))
+    })
 }
 
 struct RoomMedia {

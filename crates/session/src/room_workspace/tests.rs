@@ -97,7 +97,7 @@ pub fn room_entry_receives_the_invitation_error_and_the_final_shared_socket_fail
 pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> anyhow::Result<()> {
     use campfire_application::{
         history::RoomHistory,
-        updates::{Backend, Channel, Failure, Offer, Request, Status},
+        updates::{Backend, Channel, Failure, InstallerWaiting, Offer, Request, Status},
     };
     use std::{
         path::PathBuf,
@@ -105,7 +105,10 @@ pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> any
     };
 
     #[derive(Default)]
-    struct FixtureInstaller(AtomicUsize);
+    struct FixtureInstaller {
+        launches: AtomicUsize,
+        expired: Arc<std::sync::atomic::AtomicBool>,
+    }
     impl Backend for FixtureInstaller {
         fn channel(&self) -> Channel {
             Channel::Windows
@@ -125,10 +128,11 @@ pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> any
         fn download(&self, _: &Offer) -> Result<PathBuf, Failure> {
             Ok("synthetic".into())
         }
-        fn launch(&self, path: &Path) -> Result<(), Failure> {
+        fn launch(&self, path: &Path) -> Result<InstallerWaiting, Failure> {
             assert_eq!(path, Path::new("synthetic"));
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            self.launches.fetch_add(1, Ordering::SeqCst);
+            let expired = self.expired.clone();
+            Ok(Box::new(move || Ok(!expired.load(Ordering::SeqCst))))
         }
     }
 
@@ -171,6 +175,7 @@ pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> any
         }
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut waiting = false;
+        let mut expired_once = false;
         loop {
             let event = workspace
                 .worker
@@ -179,10 +184,21 @@ pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> any
                 match state.status {
                     Status::WaitingForIdle if !waiting => {
                         std::thread::sleep(Duration::from_millis(150));
-                        assert_eq!(installer.0.load(Ordering::SeqCst), 0);
+                        assert_eq!(installer.launches.load(Ordering::SeqCst), 0);
                         std::fs::remove_dir(&blocked)?;
                         assert!(history.flush_pending_messages());
                         waiting = true;
+                    }
+                    Status::InstallerStarted if !expired_once => {
+                        assert!(state.busy);
+                        installer.expired.store(true, Ordering::SeqCst);
+                    }
+                    Status::InstallFailed => {
+                        assert!(!state.busy);
+                        assert_eq!(installer.launches.load(Ordering::SeqCst), 1);
+                        expired_once = true;
+                        installer.expired.store(false, Ordering::SeqCst);
+                        workspace.request_update(Request::CheckAndInstall)?;
                     }
                     Status::InstallerStarted => break,
                     _ => {}
@@ -190,8 +206,8 @@ pub fn installs_wait_for_unsaved_history(root: &Path, platform: Platform) -> any
             }
         }
         drop(workspace);
-        assert!(waiting);
-        assert_eq!(installer.0.load(Ordering::SeqCst), 1);
+        assert!(waiting && expired_once);
+        assert_eq!(installer.launches.load(Ordering::SeqCst), 2);
         assert_eq!(history.load(&room)?.len(), 1);
         std::fs::remove_dir_all(fixture)?;
     }

@@ -19,7 +19,7 @@ use iced::{
     keyboard::{Key, key::Named},
     mouse,
     widget::{
-        button, column, container, responsive, row, rule, scrollable, space, text, text_editor,
+        Id, button, column, container, responsive, row, rule, scrollable, space, text, text_editor,
         text_input, tooltip,
     },
 };
@@ -29,6 +29,7 @@ mod directory;
 mod history;
 use directory::FriendDirectory;
 const MESSAGES_PER_PAGE: usize = 80;
+const HISTORY_ID: &str = "direct-message-history";
 
 #[derive(Clone, Copy)]
 pub struct ContactsCopy {
@@ -216,6 +217,16 @@ impl Conversation {
 
 impl Panel {
     fn select_conversation(&mut self, contact: ContactId) {
+        if let Some(current) = &mut self.conversation
+            && current.contact == contact
+        {
+            // Retry in place. Keep live messages and avoid copying a large draft
+            // into the inactive contacts map and back into a new editor.
+            current.loading = true;
+            current.read_failed = false;
+            current.actions_open = false;
+            return;
+        }
         if let Some(previous) = self.conversation.take()
             && previous.draft_state != DraftState::Empty
         {
@@ -279,7 +290,7 @@ impl Panel {
         self.removal = None;
         self.friend_menu = None;
         if let Some(conversation) = &mut self.conversation {
-            conversation.actions_open = false;
+            conversation.hide();
         }
     }
 
@@ -298,6 +309,7 @@ impl Panel {
                     && conversation.latest()
                     && conversation.at_bottom
                     && !conversation.loading
+                    && !conversation.read_failed
             })
     }
 
@@ -313,6 +325,7 @@ impl Panel {
         workspace: &mut impl Workspace,
         message: Message,
     ) -> Task<Message> {
+        let mut task = Task::none();
         if matches!(
             message,
             Message::Select(_) | Message::Reload(_) | Message::BackToFriends
@@ -355,7 +368,7 @@ impl Panel {
             Message::BackToFriends if self.removal.is_none() => {
                 self.show_friend_list = true;
                 if let Some(conversation) = &mut self.conversation {
-                    conversation.actions_open = false;
+                    conversation.hide();
                 }
             }
             Message::ApplyRemoval => {
@@ -452,6 +465,13 @@ impl Panel {
                     }
                     Message::Newer => {
                         conversation.newer();
+                        if conversation.latest() {
+                            conversation.at_bottom = true;
+                            task = iced::widget::operation::snap_to(
+                                Id::new(HISTORY_ID),
+                                iced::widget::operation::RelativeOffset::START,
+                            );
+                        }
                         None
                     }
                     _ => None,
@@ -468,7 +488,7 @@ impl Panel {
             }
         }
         self.mark_visible_read();
-        Task::none()
+        task
     }
 
     pub(super) fn apply(&mut self, event: Event) {
@@ -1281,6 +1301,7 @@ impl Panel {
         let ready = !conversation.busy() && conversation.draft_state == DraftState::Ready;
         page.push(
             scrollable(history)
+                .id(Id::new(HISTORY_ID))
                 .style(appearance::fields::scrollable)
                 .anchor_bottom()
                 .on_scroll(Message::Scrolled)
@@ -1427,6 +1448,63 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_history_read_keeps_unread_until_a_visible_retry_succeeds() {
+        let contact = [9; 32];
+        let mut workspace = ContactWorkspace::default();
+        let mut panel = Panel::default();
+        panel.apply(Event::Friends(vec![Friend {
+            id: contact,
+            room_peer: "peer".into(),
+            name: "Friend".into(),
+            avatar: None,
+        }]));
+        panel.unread.insert(contact);
+        panel.set_view_visible(true);
+        let _ = panel.update(&mut workspace, Message::Open);
+        let _ = panel.update(&mut workspace, Message::Select(contact));
+        panel.apply(Event::History {
+            contact,
+            entries: Err(Error::ReadHistory),
+        });
+        assert!(panel.unread.contains(&contact));
+        assert!(!panel.shows_conversation(&contact));
+
+        let entry = Entry {
+            message: campfire_application::contacts::Message {
+                id: "abcdefghijklmnopqrstuv".into(),
+                text: "Arrived while retrying".into(),
+                timestamp: 1,
+            },
+            delivery: Delivery::Received,
+        };
+        panel.apply(Event::Received {
+            contact,
+            entry: entry.clone(),
+        });
+        let draft = "x".repeat(MAX_TEXT_BYTES + 1);
+        let _ = panel.update(
+            &mut workspace,
+            Message::Edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+                draft.clone().into(),
+            ))),
+        );
+        let _ = panel.update(&mut workspace, Message::Reload(contact));
+        assert_eq!(panel.conversation.as_ref().unwrap().entries.len(), 1);
+        panel.set_view_visible(false);
+        panel.apply(Event::History {
+            contact,
+            entries: Ok(vec![entry]),
+        });
+        let current = panel.conversation.as_ref().unwrap();
+        assert_eq!(current.entries.len(), 1);
+        assert_eq!(current.draft.text(), draft);
+        assert!(current.draft_state == DraftState::TooLong);
+        assert!(panel.unread.contains(&contact));
+        panel.set_view_visible(true);
+        assert!(!panel.unread.contains(&contact));
+    }
+
+    #[test]
     fn hidden_or_scrolled_direct_conversation_keeps_unread_until_it_is_really_visible() {
         let contact = [8; 32];
         let mut panel = Panel {
@@ -1436,18 +1514,18 @@ mod tests {
         let mut conversation = Conversation::new(contact);
         conversation.loading = false;
         panel.conversation = Some(conversation);
-        let incoming = || Event::Received {
+        let incoming = |number: usize| Event::Received {
             contact,
             entry: Entry {
                 message: campfire_application::contacts::Message {
-                    id: "abcdefghijklmnopqrstuv".into(),
+                    id: format!("{number:022}"),
                     text: "Unread".into(),
                     timestamp: 1,
                 },
                 delivery: Delivery::Received,
             },
         };
-        panel.apply(incoming());
+        panel.apply(incoming(1));
         assert!(
             panel.unread.contains(&contact),
             "hidden/minimized/obstructed window cannot read DM"
@@ -1471,6 +1549,18 @@ mod tests {
         assert!(!panel.unread.contains(&contact));
         assert!(panel.shows_conversation(&contact));
         assert_eq!(panel.conversation.as_ref().unwrap().entries.len(), 1);
+
+        panel.conversation.as_mut().unwrap().at_bottom = false;
+        panel.apply(incoming(2));
+        panel.set_view_visible(false);
+        panel.set_view_visible(true);
+        assert!(panel.unread.contains(&contact));
+        assert_eq!(panel.conversation.as_ref().unwrap().range(), 0..1);
+        let _ = panel.update(&mut ContactWorkspace::default(), Message::Newer);
+        assert!(panel.shows_conversation(&contact));
+        assert!(!panel.unread.contains(&contact));
+        panel.apply(incoming(3));
+        assert_eq!(panel.conversation.as_ref().unwrap().range(), 0..3);
     }
 
     #[test]

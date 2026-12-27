@@ -13,6 +13,9 @@ pub struct VideoEgressFeedback {
     pub viewers: usize,
     #[serde(default)]
     pub hevc_compatible: bool,
+    /// Local decoding consumes video, but is never a network or audio viewer.
+    #[serde(default)]
+    pub local_preview: bool,
     pub blocked_writes: u64,
     pub delay_samples: u64,
     pub loss_samples: u64,
@@ -23,12 +26,34 @@ pub struct VideoEgressFeedback {
     pub keyframe_request: u64,
 }
 
+impl VideoEgressFeedback {
+    pub fn video_requested(&self) -> bool {
+        self.viewers != 0 || self.local_preview
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Audience {
+    remote: usize,
+    hevc_compatible: bool,
+    local_preview: bool,
+    audio_epoch: u64,
+    keyframe_request: u64,
+}
+
+impl Audience {
+    fn needs_video(self) -> bool {
+        self.remote != 0 || self.local_preview
+    }
+}
+
 /// Shared counters and recent path estimates for one outgoing screen stream.
 #[derive(Default)]
 pub struct VideoSendPressure {
     // The encoder must never see a count from a new audience together
     // with an old compatibility flag, even across a worker process.
-    audience: Mutex<(usize, bool)>,
+    audience: Mutex<Audience>,
+    demand_changed: tokio::sync::Notify,
     blocked_writes: AtomicU64,
     delay_samples: AtomicU64,
     loss_samples: AtomicU64,
@@ -36,7 +61,6 @@ pub struct VideoSendPressure {
     // All viewers receive the same encoded stream. Use the lowest recent QUIC estimate.
     bandwidth_sample: Mutex<Option<(Instant, u64)>>,
     last_keyframe_request: Mutex<Option<Instant>>,
-    keyframe_request: AtomicU64,
 }
 
 impl VideoSendPressure {
@@ -49,7 +73,12 @@ impl VideoSendPressure {
     }
 
     pub fn update_from_client(&self, feedback: VideoEgressFeedback) {
-        self.set_audience(feedback.viewers, feedback.hevc_compatible);
+        self.update_audience(|current| {
+            current.remote = feedback.viewers;
+            current.hevc_compatible = feedback.hevc_compatible;
+            current.local_preview = feedback.local_preview;
+            current.keyframe_request = feedback.keyframe_request;
+        });
         *self.bandwidth_sample.lock().unwrap() = feedback
             .bandwidth_estimate_bps
             .map(|bps| (Instant::now(), bps));
@@ -59,28 +88,72 @@ impl VideoSendPressure {
             .store(feedback.delay_samples, Ordering::Relaxed);
         self.loss_samples
             .store(feedback.loss_samples, Ordering::Relaxed);
-        self.keyframe_request
-            .store(feedback.keyframe_request, Ordering::Relaxed);
         *self.last_high_latency.lock().unwrap() =
             feedback.high_latency_path_active.then(Instant::now);
     }
 
     pub fn set_audience(&self, viewers: usize, hevc_compatible: bool) {
-        *self.audience.lock().unwrap() = (viewers, viewers != 0 && hevc_compatible);
+        self.update_audience(|current| {
+            if current.remote == 0 && viewers != 0 {
+                current.keyframe_request = current.keyframe_request.wrapping_add(1);
+            }
+            current.remote = viewers;
+            current.hevc_compatible = hevc_compatible;
+        });
+    }
+
+    pub fn set_local_preview(&self, enabled: bool) {
+        self.update_audience(|current| {
+            if enabled && !current.local_preview {
+                current.keyframe_request = current.keyframe_request.wrapping_add(1);
+            }
+            current.local_preview = enabled;
+        });
+    }
+
+    /// The epoch changes even when everyone leaves and rejoins between audio callbacks.
+    pub fn audio_audience(&self) -> Option<u64> {
+        let audience = self.audience.lock().unwrap();
+        (audience.remote != 0).then_some(audience.audio_epoch)
+    }
+
+    fn update_audience(&self, update: impl FnOnce(&mut Audience)) {
+        let mut current = self.audience.lock().unwrap();
+        let previous = *current;
+        update(&mut current);
+        current.hevc_compatible &= current.remote != 0;
+        if previous.remote == 0 && current.remote != 0 {
+            current.audio_epoch = current.audio_epoch.wrapping_add(1);
+        }
+        if current.needs_video() && current.keyframe_request != previous.keyframe_request {
+            // One capture loop per worker. Retain the permit across cancelled frame reads.
+            self.demand_changed.notify_one();
+        }
+    }
+
+    pub async fn wait_for_video_request(&self, handled: u64) {
+        loop {
+            let current = *self.audience.lock().unwrap();
+            if current.needs_video() && current.keyframe_request != handled {
+                return;
+            }
+            self.demand_changed.notified().await;
+        }
     }
 
     pub fn feedback(&self) -> VideoEgressFeedback {
-        let (viewers, hevc_compatible) = *self.audience.lock().unwrap();
+        let audience = *self.audience.lock().unwrap();
         let pressure = self.sample();
         VideoEgressFeedback {
-            viewers,
-            hevc_compatible,
+            viewers: audience.remote,
+            hevc_compatible: audience.hevc_compatible,
+            local_preview: audience.local_preview,
             blocked_writes: pressure.blocked_writes,
             delay_samples: pressure.delay_samples,
             loss_samples: pressure.loss_samples,
             high_latency_path_active: self.high_latency_path_active(Instant::now()),
             bandwidth_estimate_bps: self.recent_bandwidth(Instant::now()),
-            keyframe_request: self.keyframe_request.load(Ordering::Relaxed),
+            keyframe_request: audience.keyframe_request,
         }
     }
 
@@ -90,7 +163,9 @@ impl VideoSendPressure {
             now.saturating_duration_since(previous) >= super::KEYFRAME_REQUEST_INTERVAL
         }) {
             *last = Some(now);
-            self.keyframe_request.fetch_add(1, Ordering::Relaxed);
+            self.update_audience(|current| {
+                current.keyframe_request = current.keyframe_request.wrapping_add(1);
+            });
         }
     }
 
@@ -300,6 +375,54 @@ pub(super) mod test_support {
         pressure.observe_path_rtt(now + Duration::from_millis(999), Duration::from_millis(20));
         assert!(!pressure.high_latency_path_active(now + PATH_ACTIVITY_WINDOW));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn local_preview_only_wakes_video_and_stays_out_of_the_remote_audience() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    source.set_local_preview(true);
+    worker.update_from_client(source.feedback());
+    assert!(worker.feedback().video_requested());
+    assert!(source.audio_audience().is_none() && worker.audio_audience().is_none());
+    assert!(!worker.feedback().hevc_compatible);
+    source.set_audience(2, true);
+    assert!(source.feedback().local_preview);
+    let first_audio = source.audio_audience().unwrap();
+    source.set_local_preview(false);
+    assert_eq!(source.audio_audience(), Some(first_audio));
+    assert!(source.feedback().hevc_compatible);
+    source.set_audience(0, false);
+    worker.update_from_client(source.feedback());
+    assert!(!worker.feedback().video_requested());
+    let mut pending =
+        std::pin::pin!(worker.wait_for_video_request(worker.feedback().keyframe_request));
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("a stale wake must not resume an idle encoder"),
+        _ = std::future::ready(()) => {}
+    }
+    source.set_audience(1, false);
+    worker.update_from_client(source.feedback());
+    tokio::time::timeout(Duration::from_secs(1), pending)
+        .await
+        .unwrap();
+    assert!(worker.audio_audience().is_some() && worker.feedback().video_requested());
+    assert_ne!(source.audio_audience(), Some(first_audio));
+    let handled = worker.feedback().keyframe_request;
+    source.set_audience(0, false);
+    source.set_audience(1, false);
+    worker.update_from_client(source.feedback());
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        worker.wait_for_video_request(handled),
+    )
+    .await
+    .unwrap();
+    let handled = worker.feedback().keyframe_request;
+    worker.update_from_client(source.feedback());
+    assert_eq!(handled, worker.feedback().keyframe_request);
 }
 
 #[cfg(test)]

@@ -9,11 +9,48 @@ use iced::{Task, window};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ExitRequest {
     Checking,
+    Updating,
     AwaitingHistory,
     Confirmed,
 }
 
 impl ExitRequest {
+    // The updater may still fail while waiting for history to be written.
+    // Keep the normal tray controls until the user explicitly asks to exit.
+    pub(super) fn allows_tray(request: Option<Self>) -> bool {
+        matches!(request, None | Some(Self::Updating))
+    }
+
+    pub(super) fn hide_on_close(
+        request: &mut Option<Self>,
+        tray: &mut super::Visibility,
+        close_to_tray: bool,
+    ) -> bool {
+        if !Self::allows_tray(*request) {
+            return false;
+        }
+        if tray.hide_on_close(close_to_tray) {
+            return true;
+        }
+        // A real close survives InstallFailed and still checks unsaved history.
+        *request = Some(Self::Checking);
+        false
+    }
+
+    pub(super) fn on_update(
+        request: &mut Option<Self>,
+        status: campfire_application::updates::Status,
+    ) {
+        use campfire_application::updates::Status;
+        match status {
+            Status::InstallerStarted => {
+                request.get_or_insert(Self::Updating);
+            }
+            Status::InstallFailed if *request == Some(Self::Updating) => *request = None,
+            _ => {}
+        }
+    }
+
     fn may_finish_changes(self, busy: bool, state: HistoryWriteState) -> bool {
         !busy
             || self == Self::Confirmed
@@ -23,6 +60,8 @@ impl ExitRequest {
     fn after_history_check(self, state: HistoryWriteState) -> Self {
         match (self, state) {
             (Self::Confirmed, _) | (_, HistoryWriteState::Idle) => Self::Confirmed,
+            // New traffic may arrive between the last idle check and the helper starting.
+            (Self::Updating, _) => Self::Updating,
             (_, HistoryWriteState::Retrying | HistoryWriteState::Full) => Self::AwaitingHistory,
             (_, HistoryWriteState::Writing) => self,
         }
@@ -30,9 +69,46 @@ impl ExitRequest {
 }
 
 #[test]
+fn installer_wait_keeps_tray_recovery_and_respects_explicit_window_close() {
+    use ExitRequest::{AwaitingHistory, Checking, Updating};
+    use campfire_application::updates::Status;
+
+    let mut tray = super::Visibility::default();
+    tray.set_can_hide(true);
+    tray.set_available(true);
+    let mut exit = None;
+    ExitRequest::on_update(&mut exit, Status::InstallerStarted);
+    assert!(ExitRequest::hide_on_close(&mut exit, &mut tray, true));
+    assert_eq!(exit, Some(Updating));
+    assert!(tray.is_hidden() && ExitRequest::allows_tray(exit));
+    assert!(tray.set_available(false) && ExitRequest::allows_tray(exit));
+    assert!(tray.restored());
+    ExitRequest::on_update(&mut exit, Status::InstallFailed);
+    assert!(exit.is_none() && !tray.is_hidden());
+
+    for (available, close_to_tray) in [(true, false), (false, true)] {
+        tray.set_available(available);
+        let mut exit = Some(Updating);
+        assert!(!ExitRequest::hide_on_close(
+            &mut exit,
+            &mut tray,
+            close_to_tray
+        ));
+        ExitRequest::on_update(&mut exit, Status::InstallFailed);
+        assert_eq!(exit, Some(Checking));
+        exit = exit.map(|request| request.after_history_check(HistoryWriteState::Full));
+        tray.set_available(true);
+        assert!(!ExitRequest::hide_on_close(&mut exit, &mut tray, true));
+        assert_eq!(exit, Some(AwaitingHistory));
+        assert!(!tray.is_hidden());
+    }
+}
+
+#[test]
 fn exit_preserves_queued_history_until_recovered_or_explicitly_discarded() {
-    use ExitRequest::{AwaitingHistory, Checking, Confirmed};
+    use ExitRequest::{AwaitingHistory, Checking, Confirmed, Updating};
     use HistoryWriteState::{Full, Idle, Retrying, Writing};
+    use campfire_application::updates::Status;
 
     assert!(!Checking.may_finish_changes(true, Writing));
     assert!(!Checking.may_finish_changes(true, Idle));
@@ -53,6 +129,22 @@ fn exit_preserves_queued_history_until_recovered_or_explicitly_discarded() {
         AwaitingHistory
     );
     assert_eq!(AwaitingHistory.after_history_check(Idle), Confirmed);
+
+    let mut exit = None;
+    ExitRequest::on_update(&mut exit, Status::InstallerStarted);
+    assert_eq!(exit, Some(Updating));
+    for pending in [Writing, Retrying, Full] {
+        assert_eq!(Updating.after_history_check(pending), Updating);
+    }
+    assert_eq!(Updating.after_history_check(Idle), Confirmed);
+    ExitRequest::on_update(&mut exit, Status::InstallFailed);
+    assert_eq!(exit, None);
+    for explicit in [Checking, AwaitingHistory, Confirmed] {
+        let mut exit = Some(explicit);
+        ExitRequest::on_update(&mut exit, Status::InstallerStarted);
+        ExitRequest::on_update(&mut exit, Status::InstallFailed);
+        assert_eq!(exit, Some(explicit));
+    }
 }
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
@@ -94,7 +186,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 return Task::none();
             }
             match request.after_history_check(history) {
-                ExitRequest::Checking => return Task::none(),
+                ExitRequest::Checking | ExitRequest::Updating => return Task::none(),
                 ExitRequest::AwaitingHistory => {
                     if request == ExitRequest::AwaitingHistory {
                         return Task::none();

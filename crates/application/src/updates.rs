@@ -89,11 +89,15 @@ pub struct Offer {
 }
 pub type Failure = Box<dyn Error + Send + Sync>;
 
+/// Nonblocking probe. True only while the launched updater is still awaiting
+/// this instance's exit. A late restart must not close a recovered session.
+pub type InstallerWaiting = Box<dyn FnMut() -> Result<bool, Failure> + Send>;
+
 pub trait Backend: Send + Sync + 'static {
     fn channel(&self) -> Channel;
     fn publisher_pinned(&self) -> bool;
     fn pin(&self, key: &Path) -> Result<(), Failure>;
     fn check(&self, automatic: bool) -> Result<Option<Offer>, Failure>;
     fn download(&self, offer: &Offer) -> Result<PathBuf, Failure>;
-    fn launch(&self, manifest: &Path) -> Result<(), Failure>;
+    fn launch(&self, manifest: &Path) -> Result<InstallerWaiting, Failure>;
 }

@@ -509,20 +509,23 @@ impl Drop for StreamCatalog {
 }
 
 pub(super) fn run(
-    source: PreparedSource,
+    source: Arc<PreparedSource>,
     sender: tokio::sync::mpsc::Sender<Bytes>,
-    stop: Arc<AtomicBool>,
+    active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
-    let catalog = StreamCatalog::start(stop.clone(), CATALOG_REFRESH, move |stop| {
-        streams(&source, stop)
-    })?;
-    run_capture(sender, stop, dropped_packets, catalog, Monitor::start)
+    // Stopping this catalog must not stop the outer worker waiting for new viewers.
+    let catalog = StreamCatalog::start(
+        Arc::new(AtomicBool::new(false)),
+        CATALOG_REFRESH,
+        move |stop| streams(&source, stop),
+    )?;
+    run_capture(sender, active, dropped_packets, catalog, Monitor::start)
 }
 
 fn run_capture(
     sender: tokio::sync::mpsc::Sender<Bytes>,
-    stop: Arc<AtomicBool>,
+    active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
     catalog: StreamCatalog,
     mut open_monitor: impl FnMut(&Stream) -> Result<Monitor>,
@@ -532,10 +535,10 @@ fn run_capture(
     let mut monitors = BTreeMap::<Stream, Monitor>::new();
     let mut last_catalog_success = None;
     let mut next_packet = Instant::now();
-    while !stop.load(Ordering::Relaxed) && !sender.is_closed() {
+    while active() && !sender.is_closed() {
         if let Some(result) = catalog.take() {
             let selected = match result {
-                Err(_) if stop.load(Ordering::Relaxed) => break,
+                Err(_) if !active() => break,
                 Ok(selected) => {
                     last_catalog_success = Some(Instant::now());
                     Some(selected)
@@ -577,7 +580,7 @@ fn run_capture(
                 );
             }
             sequence = sequence.wrapping_add(1);
-            if !super::submit_packet(&sender, packet, &dropped_packets) {
+            if !active() || !super::submit_packet(&sender, packet, &dropped_packets) {
                 break;
             }
         }
@@ -675,7 +678,7 @@ pub(super) mod fixture_cases {
         let capture = std::thread::spawn(move || {
             run_capture(
                 sender,
-                capturing,
+                &|| !capturing.load(Ordering::Relaxed),
                 Arc::new(AtomicU64::new(0)),
                 catalog,
                 |_| {

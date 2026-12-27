@@ -249,12 +249,14 @@ fn update_inner<
         }
         Message::TrayCanHide(can_hide) => state.tray_visibility.set_can_hide(can_hide),
         Message::Tray(TrayEvent::Availability(available)) => {
-            if state.tray_visibility.set_available(available) && state.close_request.is_none() {
+            if state.tray_visibility.set_available(available)
+                && ExitRequest::allows_tray(state.close_request)
+            {
                 return state.restore_main();
             }
         }
         Message::Tray(TrayEvent::Show) | Message::Activation(WindowActivationEvent::Requested)
-            if state.close_request.is_none() =>
+            if ExitRequest::allows_tray(state.close_request) =>
         {
             return state.restore_main();
         }
@@ -1109,16 +1111,15 @@ fn update_inner<
             call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
             state.chat_web.close();
             state.settings.cancel_microphone_check();
-            if state.close_request.is_none()
-                && state
-                    .tray_visibility
-                    .hide_on_close(state.settings.interface_preferences().close_to_tray)
-            {
+            if ExitRequest::hide_on_close(
+                &mut state.close_request,
+                &mut state.tray_visibility,
+                state.settings.interface_preferences().close_to_tray,
+            ) {
                 state.focused = false;
                 let _ = state.drafts.flush(&mut state.workspace, true);
                 return window::set_mode(id, window::Mode::Hidden);
             }
-            state.close_request.get_or_insert(ExitRequest::Checking);
             let geometry = state.capture_geometry(id);
             return geometry.chain(state.close_when_idle());
         }

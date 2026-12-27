@@ -145,6 +145,10 @@ pub enum Command {
     },
     RequestVideoKeyframe(String),
     Presence(Presence),
+    ShareStopped {
+        presence: Presence,
+        cleared: tokio::sync::oneshot::Sender<()>,
+    },
     SetAvatar(Option<ProfileAvatar>),
     FetchAvatar {
         peer: String,

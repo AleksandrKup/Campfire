@@ -4,7 +4,7 @@ use campfire_application::{
     playback::DecoderFactory,
     session::{EventSignal, NextEvent},
 };
-use campfire_media::video::{DecodedVideoFrame, Picture, Player, PlayerWorkers};
+use campfire_media::video::{DecodedVideoFrame, Player, PlayerWorkers};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, Weak, mpsc},
@@ -38,6 +38,8 @@ struct Slot {
     #[cfg(windows)]
     last_native: u64,
     #[cfg(windows)]
+    readback_requested: Option<u64>,
+    #[cfg(windows)]
     fallback_native: Option<Arc<DecodedVideoFrame>>,
     #[cfg(windows)]
     raster_drawn: bool,
@@ -50,7 +52,41 @@ impl Slot {
         }
     }
 
+    #[cfg(windows)]
+    fn accepts_raster(&self, id: u64) -> bool {
+        match &self.visible {
+            Some(Frame::Native(frame)) => {
+                id > frame.frame_id()
+                    || (id == frame.frame_id() && self.readback_requested == Some(id))
+            }
+            Some(Frame::Raster(frame)) => id > frame.id,
+            None => true,
+        }
+    }
+
+    fn take_pending(&mut self) -> Option<Arc<DecodedVideoFrame>> {
+        let frame = self.pending.take()?;
+        #[cfg(windows)]
+        if !self.accepts_raster(frame.frame_id()) {
+            return None;
+        }
+        Some(frame)
+    }
+
     fn raster_ready(&mut self, image: RasterFrame, paints: &PaintSignal) {
+        #[cfg(windows)]
+        {
+            // A newer texture may have arrived while the worker was mapping the old one.
+            if !self.accepts_raster(image.id) {
+                return;
+            }
+            if let Some(Frame::Native(previous)) = self.visible.take() {
+                self.fallback_native = Some(previous);
+                self.clock.changed();
+                // A failed native presenter may have no further frames or paint scheduled.
+                self.waiting_for_frame = true;
+            }
+        }
         self.visible = Some(Frame::Raster(image));
         self.raster_activity = Some(Instant::now());
         self.wake_if_idle(paints);
@@ -184,6 +220,10 @@ impl LiveFrames {
             return;
         }
         latest.raster_activity = Some(Instant::now());
+        self.queue_raster(slot, latest, frame);
+    }
+
+    fn queue_raster(&self, slot: &StreamSlot, latest: &mut Slot, frame: Arc<DecodedVideoFrame>) {
         if latest.pending.replace(frame).is_some() {
             return;
         }
@@ -242,22 +282,16 @@ fn start_converter(paints: Arc<PaintSignal>) -> std::io::Result<ConversionQueue>
     std::thread::Builder::new()
         .name("campfire-video-raster".into())
         .spawn(move || {
-            for slot in requests.iter().filter_map(|slot| slot.upgrade()) {
-                let Some(frame) = slot
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .pending
-                    .take()
-                else {
+            for request in requests {
+                let Some(frame) = request.upgrade().and_then(|slot| {
+                    slot.lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take_pending()
+                }) else {
                     continue;
                 };
-                #[cfg(windows)]
-                let Picture::Local(surface) = frame.surface() else {
-                    continue;
-                };
-                #[cfg(not(windows))]
-                let Picture::Local(surface) = frame.surface();
-                let Ok(image) = surface.to_rgba(&Default::default()) else {
+                // Keep only the picture alive while converting, never the slot or its lock.
+                let Ok(image) = frame.surface().to_rgba() else {
                     continue;
                 };
                 let (width, height) = (image.width(), image.height());
@@ -267,20 +301,11 @@ fn start_converter(paints: Arc<PaintSignal>) -> std::io::Result<ConversionQueue>
                     id: frame.frame_id(),
                     pixels: image.into_data().into(),
                 };
-                let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
-                #[cfg(windows)]
-                if frame.frame_id() <= slot.last_native {
-                    continue;
+                if let Some(slot) = request.upgrade() {
+                    slot.lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .raster_ready(image, &paints);
                 }
-                #[cfg(windows)]
-                if let Some(Frame::Native(previous)) = slot.visible.take() {
-                    slot.fallback_native = Some(previous);
-                    // The decoder may be silent by the time conversion finishes.
-                    // Wake the native presenters so the completed raster handoff
-                    // does not depend on another packet or a user input event.
-                    slot.clock.changed();
-                }
-                slot.raster_ready(image, &paints);
             }
         })?;
     Ok(queue)
@@ -311,9 +336,11 @@ impl VideoSource for LiveFrames {
             #[allow(unused_mut)]
             let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
             #[cfg(windows)]
-            if frame_id > slot.last_native {
-                // Upload may trail the newest converted frame. Any ready raster
-                // newer than the native picture safely replaces it.
+            if frame_id > slot.last_native
+                || matches!(&slot.visible, Some(Frame::Raster(image)) if image.id == frame_id)
+            {
+                // Upload may trail the latest conversion. A readback of the
+                // paused texture also replaces it, retaining its original ID.
                 slot.raster_drawn = slot.fallback_native.is_some();
             }
             if let Some(playout) = &slot.playout {
@@ -348,8 +375,29 @@ impl VideoSource for LiveFrames {
 
     #[cfg(windows)]
     fn use_raster(&self, peer: &str) {
-        if let Some(frame) = self.native(peer) {
-            frame.request_cpu_presentation();
+        let Some(slot) = self.slot(peer) else { return };
+        let mut latest = slot.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(Frame::Native(frame)) = &latest.visible else {
+            return;
+        };
+        let id = frame.frame_id();
+        if latest.readback_requested == Some(id) {
+            return;
+        }
+        frame.request_cpu_presentation();
+        if latest
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.frame_id() > id)
+        {
+            return;
+        }
+        // A stopped sender may never deliver a CPU picture. Share the existing
+        // bounded conversion queue, once per displayed texture, even on failure.
+        let frame = frame.clone();
+        self.queue_raster(&slot, &mut latest, frame);
+        if latest.pending.is_some() {
+            latest.readback_requested = Some(id);
         }
     }
 }

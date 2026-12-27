@@ -73,6 +73,9 @@ impl Session {
             });
         }
         self.monitors.insert(peer.to_owned(), stream);
+        if local {
+            connection.sharing_output().2.set_local_preview(true);
+        }
         self.next_sample = Instant::now();
         Ok(())
     }
@@ -89,13 +92,14 @@ impl Session {
             if stream.audio.attached {
                 voice.unwatch_screen_audio(peer);
             }
-            if !stream.local
-                && connection
-                    .try_send(Command::Watch {
-                        peer: peer.to_owned(),
-                        enabled: false,
-                    })
-                    .is_err()
+            if stream.local {
+                connection.sharing_output().2.set_local_preview(false);
+            } else if connection
+                .try_send(Command::Watch {
+                    peer: peer.to_owned(),
+                    enabled: false,
+                })
+                .is_err()
             {
                 self.pending_unwatch.push(peer.to_owned());
             }

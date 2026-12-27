@@ -3,7 +3,9 @@ mod cutouts;
 mod motion;
 use super::{LiveFrames, StreamSlot, presenter::Presenter};
 use anyhow::Result;
-use campfire_application::live_video::{NativeLayer, NativeScene, TileBounds, TileOcclusion};
+use campfire_application::live_video::{
+    NativeLayer, NativeScene, TileBounds, TileOcclusion, VideoSource,
+};
 use campfire_media::NativePicture;
 use campfire_media::video::DecodedVideoFrame;
 use cutouts::Geometry;
@@ -125,6 +127,11 @@ impl NativeLayer for Layer {
             if frame.request_cpu_presentation() {
                 eprintln!("D3D11 frame presentation: {error:#}");
             }
+        }
+        // A stopped presenter wakes Iced after a failed Present. Request the
+        // last texture only if a visible tile still needs it on that redraw.
+        if !self.drives_playback(peer) && self.window.visible.load(Ordering::Acquire) {
+            self.frames.use_raster(peer);
         }
     }
 }
@@ -455,8 +462,7 @@ pub(in crate::room_media) mod fixture_cases {
             .context("Rounded native layer missing")?;
         let video_surface = player.visual.clone();
         ensure!(
-            campfire_application::live_video::VideoSource::raster(&layer.frames, "fixture")
-                .is_none(),
+            layer.frames.raster("fixture").is_none(),
             "Rounded controls must not request CPU readback"
         );
         // A paused producer must retain the presented texture while menus, size,
@@ -547,7 +553,7 @@ pub(in crate::room_media) mod fixture_cases {
         super::super::d3d11_video::verify_mask_pixels(frame.surface().native().unwrap())?;
         // A fallback frame is not ready to replace the native plane until Iced
         // finishes its asynchronous upload and acknowledges the raster draw.
-        use campfire_application::live_video::VideoSource;
+        verify_paused_fallback(&layer.frames, &frame)?;
         let raster_frame = campfire_media::test_support::decoded_frame(Surface::rgba(
             &[240, 40, 20, 255].repeat(32 * 16),
             Size::new(32, 16),
@@ -598,6 +604,75 @@ pub(in crate::room_media) mod fixture_cases {
         ensure!(
             uploads.upgrade().is_none(),
             "motion uploads survived the final layer"
+        );
+        Ok(())
+    }
+
+    fn verify_paused_fallback(frames: &LiveFrames, frame: &Arc<DecodedVideoFrame>) -> Result<()> {
+        let peer = "paused";
+        let newer = frames.native("fixture").context("Missing newer texture")?;
+        ensure!(newer.frame_id() > frame.frame_id());
+        frames.publish(peer, frame.clone());
+        ensure!(frames.0.conversion.get().is_none(), "Unrequested readback");
+        frames.use_raster(peer);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let image = loop {
+            if let Some(image) = frames.raster(peer) {
+                break image;
+            }
+            ensure!(Instant::now() < deadline, "Fallback required a new packet");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        ensure!(image.id == frame.frame_id());
+        ensure!(Size::new(image.width, image.height) == frame.size());
+        ensure!(image.pixels.len() == (image.width * image.height * 4) as usize);
+        ensure!(image.pixels[3] == 255);
+        frames.prepare(peer, Instant::now());
+        ensure!(frames.native(peer).is_some());
+        frames.record_draw(peer, image.id);
+        ensure!(frames.native(peer).is_some());
+        ensure!(
+            frames
+                .prepare(peer, Instant::now() + Duration::from_secs(1))
+                .is_none()
+        );
+        ensure!(frames.native(peer).is_none());
+        frames.remove(peer);
+
+        // Hold one request exactly between dequeue and completion, without a
+        // second worker or any timing assumptions about the GPU.
+        let held = LiveFrames::default();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        ensure!(held.0.conversion.set(Ok(send)).is_ok());
+        held.publish(peer, frame.clone());
+        held.use_raster(peer);
+        let slot = receive.try_recv()?.upgrade().context("Missing slot")?;
+        let pending = slot
+            .lock()
+            .unwrap()
+            .take_pending()
+            .context("Missing readback")?;
+        ensure!(Arc::ptr_eq(&pending, frame));
+        for _ in 0..100 {
+            held.use_raster(peer);
+        }
+        ensure!(receive.try_recv().is_err(), "Repeated texture readback");
+        held.publish(peer, newer.clone());
+        slot.lock().unwrap().raster_ready(image, &held.0.paints);
+        ensure!(
+            held.raster(peer).is_none(),
+            "Stale readback replaced a new texture"
+        );
+        ensure!(
+            held.native(peer)
+                .is_some_and(|current| Arc::ptr_eq(&current, &newer))
+        );
+        drop(slot);
+        held.use_raster(peer);
+        held.remove(peer);
+        ensure!(
+            receive.try_recv()?.upgrade().is_none(),
+            "Unwatch retained queued work"
         );
         Ok(())
     }
@@ -653,7 +728,6 @@ pub(in crate::room_media) mod fixture_cases {
         bounds: TileBounds,
         hover_path: [&[TileOcclusion]; 4],
     ) -> Result<()> {
-        use campfire_application::live_video::VideoSource;
         use campfire_media::video::PlayerWorkers;
         let size = Size::new(3840, 2160);
         // Encode first, then drive the actual decoder and its bounded playout

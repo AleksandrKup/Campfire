@@ -370,6 +370,7 @@ pub(super) async fn run_room_service(
         );
     }
     let mut viewers = BTreeMap::new();
+    let mut awaiting_next_share = false;
     let mut pending_watch_updates = BTreeMap::<String, bool>::new();
     let mut presence_delivery = PresenceDelivery::default();
     let mut pending_contacts = HashSet::new();
@@ -664,7 +665,12 @@ pub(super) async fn run_room_service(
                         let _ = connection.send_datagram(bytes::Bytes::from_static(crate::video_wire::KEYFRAME_REQUEST));
                     }
                 }
-                Some(Command::Presence(mut presence)) => {
+                Some(command @ (Command::Presence(_) | Command::ShareStopped { .. })) => {
+                    let (mut presence, cleared) = match command {
+                        Command::Presence(presence) => (presence, None),
+                        Command::ShareStopped { presence, cleared } => (presence, Some(cleared)),
+                        _ => unreachable!(),
+                    };
                     presence.set_voice_route(voice_route.current());
                     presence.profile = presence.profile.in_shared_room();
                     presence.visit = own.presence.visit;
@@ -673,14 +679,22 @@ pub(super) async fn run_room_service(
                     if let Some(name) = &presence.display_name {
                         own.name.clone_from(name);
                     }
-                    if own.presence.sharing && !presence.sharing {
+                    if cleared.is_some() || (own.presence.sharing && !presence.sharing) {
+                        awaiting_next_share = true;
                         viewers.clear();
                         screen_egress.clear_viewers();
+                    } else if presence.sharing {
+                        awaiting_next_share = false;
                     }
                     presence.update_stream_viewers(viewers.values().copied());
                     own.presence = presence;
                     publish_audience(&video_send_pressure, &own, &peers, &viewers);
                     presence_delivery.broadcast(&own, &peers);
+                    // Capture runs outside this actor. A queued stop alone
+                    // cannot prevent its next frame reaching old viewers.
+                    if let Some(cleared) = cleared {
+                        let _ = cleared.send(());
+                    }
                     let _ = events.send(Event::Members(room_members(&own, &peers))).await;
                 }
                 Some(Command::SetAvatar(avatar)) => {
@@ -1187,12 +1201,20 @@ pub(super) async fn run_room_service(
                     }
                 }
                 InternalRoomEvent::Received(id, _, RoomMessage::Watch(watch)) => {
+                    // A watch sent for the previous broadcast can arrive
+                    // after the stop receipt and before the next start.
+                    if watch && awaiting_next_share {
+                        continue;
+                    }
                     let Some((viewer, _, _)) = peers.get(&id) else {
                         continue;
                     };
                     screen_egress.set_watching(&id, watch);
                     if watch {
-                        viewers.insert(id, viewer.address.id);
+                        let had_viewers = !viewers.is_empty();
+                        if viewers.insert(id, viewer.address.id).is_none() && had_viewers {
+                            video_send_pressure.request_keyframe(std::time::Instant::now());
+                        }
                     } else {
                         viewers.remove(&id);
                     }

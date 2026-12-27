@@ -32,6 +32,13 @@ pub(super) struct Page {
 }
 
 impl Conversation {
+    pub(super) fn hide(&mut self) {
+        self.actions_open = false;
+        // Keep the page position, but release formatted copies of links and text
+        // while the list or another part of the application is open.
+        self.page.displayed.take();
+    }
+
     pub(super) fn latest(&self) -> bool {
         self.page.end.is_none()
     }
@@ -73,6 +80,7 @@ impl Conversation {
     }
 
     pub(super) fn receive_history(&mut self, entries: Vec<Entry>) {
+        self.read_failed = false;
         self.page = Page::default();
         let live = std::mem::replace(&mut self.entries, entries);
         for entry in live {
@@ -94,7 +102,11 @@ impl Conversation {
             }
             return;
         }
-        if self.latest()
+        // A bottom-anchored scrollable moves even on a partially filled page.
+        // Pin it before appending, but never for a duplicate or delivery receipt.
+        if self.latest() && !self.at_bottom && !self.entries.is_empty() {
+            self.page.end = Some(self.entries.len());
+        } else if self.latest()
             && let Some(displayed) = self.page.displayed.get_mut()
         {
             if displayed.len() == MESSAGES_PER_PAGE {
@@ -119,6 +131,35 @@ mod tests {
                 timestamp: 1_798_000_000 + number as u64,
             },
             delivery: Delivery::Received,
+        }
+    }
+
+    #[test]
+    fn scrolled_latest_page_stays_put_until_navigation_even_if_incomplete() {
+        for total in [3, MESSAGES_PER_PAGE, MESSAGES_PER_PAGE + 3] {
+            let mut conversation = Conversation::new([12; 32]);
+            conversation.receive_history((0..total).map(incoming).collect());
+            conversation.at_bottom = false;
+            let initial = conversation.range();
+            assert_eq!(conversation.visible_entries().count(), initial.len());
+            conversation.apply_entry(incoming(total - 1));
+            assert!(conversation.latest(), "a duplicate must not pin the page");
+            conversation.apply_entry(incoming(total));
+            assert_eq!(conversation.range(), initial);
+            assert_eq!(
+                conversation.visible_entries().last().unwrap().0,
+                &incoming(total - 1)
+            );
+            conversation.hide();
+            conversation.apply_entry(incoming(total + 1));
+            assert!(conversation.page.displayed.get().is_none());
+            assert_eq!(conversation.range(), initial);
+            conversation.newer();
+            assert!(conversation.latest());
+            assert_eq!(
+                conversation.visible_entries().last().unwrap().0,
+                &incoming(total + 1)
+            );
         }
     }
 

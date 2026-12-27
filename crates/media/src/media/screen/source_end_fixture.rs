@@ -24,6 +24,7 @@ const WIDTH: i32 = 3840;
 const HEIGHT: i32 = 2160;
 struct SourceWindow {
     id: usize,
+    still: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<Result<()>>>,
 }
@@ -31,6 +32,8 @@ impl SourceWindow {
     fn start() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let still = Arc::new(AtomicBool::new(false));
+        let freeze = still.clone();
         let (created, window) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || -> Result<()> {
             let hwnd = unsafe {
@@ -70,6 +73,10 @@ impl SourceWindow {
                             let _ = TranslateMessage(&msg);
                             DispatchMessageW(&msg);
                         }
+                        if freeze.load(Ordering::Acquire) {
+                            thread::sleep(Duration::from_millis(6));
+                            continue;
+                        }
                         let dc = GetDC(Some(hwnd));
                         ensure!(!dc.is_invalid());
                         let white = (tick / 12).is_multiple_of(2);
@@ -105,6 +112,7 @@ impl SourceWindow {
         let id = window.recv_timeout(Duration::from_secs(5))?;
         Ok(Self {
             id,
+            still,
             stop,
             thread: Some(thread),
         })
@@ -191,6 +199,7 @@ pub fn repeated_local_previews_release_their_worker_after_success_and_cancellati
 pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
     campfire_networking::test_support::validate_ui_fixture_directory()?;
     let window = SourceWindow::start()?;
+    let pressure = Arc::new(campfire_networking::video_wire::VideoSendPressure::default());
     let handle = HWND(window.id as *mut _);
     let (packet_sender, mut packets) = tokio::sync::mpsc::channel(8);
     let mut pending = Sharing::prepare(
@@ -203,7 +212,7 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
             minimum_bitrate_mbps: 40,
             bitrate_limit_mbps: Some(40),
         },
-        Arc::default(),
+        pressure.clone(),
         &Arc::default(),
     );
     let ready_by = Instant::now() + Duration::from_secs(15);
@@ -225,6 +234,53 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
         (first_packet.width, first_packet.height) == (WIDTH as u32, HEIGHT as u32),
         "Expected a 4K packet from the open window"
     );
+    thread::sleep(Duration::from_millis(200));
+    window.still.store(true, Ordering::Release);
+    thread::sleep(Duration::from_millis(350));
+    ensure!(
+        matches!(
+            packets.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "An idle stream continued encoding a moving 4K source"
+    );
+    let requested = Instant::now();
+    pressure.set_audience(1, false);
+    let resumed = loop {
+        if let Ok(packet) = packets.try_recv() {
+            break EncodedVideoPacket::parse(packet)?;
+        }
+        ensure!(
+            requested.elapsed() < Duration::from_secs(4),
+            "No 4K frame after a viewer joined"
+        );
+        thread::sleep(Duration::from_millis(5));
+    };
+    ensure!(resumed.keyframe && (resumed.width, resumed.height) == (WIDTH as u32, HEIGHT as u32));
+    println!(
+        "4K standby: 0 extra packets in 550 ms, first viewer got a keyframe on a still window after {:.2} ms",
+        requested.elapsed().as_secs_f64() * 1000.
+    );
+    // The entire disconnect may fall between two worker feedback samples.
+    pressure.set_audience(0, false);
+    pressure.set_audience(1, false);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(packet) = packets.try_recv() {
+            let frame = EncodedVideoPacket::parse(packet)?;
+            if frame.keyframe
+                && (frame.session != resumed.session || frame.sequence > resumed.sequence)
+            {
+                break;
+            }
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "No new keyframe for a returning viewer"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    pressure.set_audience(0, false);
     drop(window);
     ensure!(
         !unsafe { IsWindow(Some(handle)) }.as_bool(),

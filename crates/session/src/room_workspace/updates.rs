@@ -3,7 +3,9 @@ use super::{Controller, Settings};
 use campfire_application::{
     history::HistoryWriteState,
     room::RoomEvent,
-    updates::{Backend, Channel, Failure, Offer, Preferences, Request, Snapshot, Status},
+    updates::{
+        Backend, Channel, Failure, InstallerWaiting, Offer, Preferences, Request, Snapshot, Status,
+    },
 };
 use std::{
     path::PathBuf,
@@ -19,7 +21,7 @@ enum Outcome {
     Prepared(PathBuf),
     Cancelled,
     Pinned,
-    Launched,
+    Launched(InstallerWaiting),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Job {
@@ -42,6 +44,7 @@ pub(super) struct Updates {
     startup_checked: bool,
     deadline: Option<Instant>,
     prepared: Option<PreparedInstall>,
+    installer_waiting: Option<InstallerWaiting>,
     offered: Option<Arc<Offer>>,
     dismissed: Option<u64>,
     upload_pause: Option<campfire_networking::session::UploadPause>,
@@ -62,6 +65,7 @@ impl Updates {
             startup_checked: false,
             deadline: None,
             prepared: None,
+            installer_waiting: None,
             offered: None,
             dismissed: None,
             status: Status::Idle,
@@ -69,7 +73,22 @@ impl Updates {
     }
 
     pub(super) fn installing(&self) -> bool {
-        matches!(self.job, Some((Job::Install, _))) || self.status == Status::InstallerStarted
+        matches!(self.job, Some((Job::Install, _))) || self.installer_waiting.is_some()
+    }
+
+    fn poll_installer(&mut self) {
+        let Some(waiting) = &mut self.installer_waiting else {
+            return;
+        };
+        match waiting() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => eprintln!("portable updater status: {error:#}"),
+        }
+        // If the main process is still here, the updater cannot have installed.
+        self.installer_waiting = None;
+        self.upload_pause = None;
+        self.status = Status::InstallFailed;
     }
 
     fn background_due(
@@ -155,11 +174,14 @@ impl Controller {
                 .as_ref()
                 .map(|r| r.sequence)
                 .filter(|sequence| Some(*sequence) != self.updates.dismissed),
-            busy: self.updates.job.is_some(),
+            busy: self.updates.job.is_some() || self.updates.installer_waiting.is_some(),
             status: self.updates.status,
         }));
     }
     pub(super) fn update_request(&mut self, request: Request) {
+        if self.updates.installing() {
+            return;
+        }
         let Some(backend) = &self.updates.backend else {
             return;
         };
@@ -256,8 +278,7 @@ impl Controller {
 
     fn start_installer(&mut self, path: PathBuf) {
         self.updates.start(Job::Install, move |backend| {
-            backend.launch(&path)?;
-            Ok(Outcome::Launched)
+            backend.launch(&path).map(Outcome::Launched)
         });
     }
     pub(super) fn poll_updates(&mut self) {
@@ -269,6 +290,13 @@ impl Controller {
         else {
             return;
         };
+        if self.updates.installer_waiting.is_some() {
+            self.updates.poll_installer();
+            if self.updates.installer_waiting.is_none() {
+                self.publish_updates();
+            }
+            return;
+        }
         let preferences = self.update_preferences();
         let internet = channel == Channel::Windows
             && self.settings.network_mode == campfire_networking::mode::NetworkMode::Internet;
@@ -300,7 +328,11 @@ impl Controller {
                         self.updates.status = Status::WaitingForIdle;
                     }
                 }
-                Ok(Outcome::Launched) => self.updates.status = Status::InstallerStarted,
+                Ok(Outcome::Launched(waiting)) => {
+                    self.updates.status = Status::InstallerStarted;
+                    self.updates.installer_waiting = Some(waiting);
+                    self.updates.poll_installer();
+                }
                 Ok(Outcome::Pinned) => {
                     self.updates.pinned = true;
                     self.updates.status = Status::KeySaved;
