@@ -258,6 +258,7 @@ pub(crate) fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_an
             room::protocol::write_wire(
                 &mut sender,
                 &RoomMessage::SecureHello {
+                    chat_stream: false,
                     admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(invite.clone()),
@@ -354,6 +355,7 @@ pub(crate) fn real_quic_revocation_disconnects_the_key_rejects_its_old_permit_an
             room::protocol::write_wire(
                 &mut sender,
                 &RoomMessage::SecureHello {
+                    chat_stream: false,
                     admission_delegations: Vec::new(),
                     access_decisions: vec![old_restoration.clone()],
                     invitation: Box::new(invite.clone()),

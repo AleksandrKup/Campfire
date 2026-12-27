@@ -288,6 +288,8 @@ pub(super) enum RoomMessage {
     },
     InvitationUpdated(Invite),
     SecureHello {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chat_stream: bool,
         #[serde(default)]
         admission_delegations: Vec<super::AdmissionDelegation>,
         #[serde(default)]

@@ -220,14 +220,15 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
         }
     };
     std::fs::write(original, b"changed after offer").unwrap();
+    let request = crate::files::DownloadRequest::from(attachment.clone());
+    let transfer = request.progress();
     handles[1]
         .commands
         .blocking_send(Command::Download {
             peer: author,
-            attachment: attachment.clone(),
+            request,
         })
         .unwrap();
-    let mut transfer: Option<std::sync::Arc<crate::files::progress::TransferProgress>> = None;
     loop {
         match handles[1]
             .events
@@ -241,7 +242,7 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
                         .starts_with(root.join("1/DataCampfire/Files").canonicalize().unwrap())
                 );
                 assert_eq!(std::fs::read(path).unwrap(), payload);
-                let snapshot = transfer.as_ref().unwrap().snapshot();
+                let snapshot = transfer.snapshot();
                 assert_eq!(
                     snapshot.phase,
                     crate::files::progress::TransferPhase::Complete
@@ -249,7 +250,6 @@ pub(crate) fn run_mesh_scenario(peer_count: usize) {
                 assert_eq!(snapshot.transferred, payload.len() as u64);
                 break;
             }
-            Event::DownloadStarted { progress, .. } => transfer = Some(progress),
             Event::Status(Notice::DownloadFailed) => panic!("Attachment download failed"),
             _ => {}
         }

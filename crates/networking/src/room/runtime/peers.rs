@@ -84,6 +84,7 @@ pub(super) fn event_uses_active_connection(
 ) -> bool {
     match event {
         InternalRoomEvent::Received(id, connection_id, _)
+        | InternalRoomEvent::Chat(id, connection_id, _, _)
         | InternalRoomEvent::VideoKeyframeRequested(id, connection_id) => {
             peers.get(id).is_some_and(|(_, connection, _)| {
                 connection.stable_id() == *connection_id && connection.close_reason().is_none()
@@ -93,13 +94,13 @@ pub(super) fn event_uses_active_connection(
     }
 }
 
-pub(super) fn acknowledge_candidate(
+pub(super) fn acknowledge_candidate<Accepted>(
     candidate: &Connection,
     current: Option<&Connection>,
-    accepted: tokio::sync::oneshot::Sender<Option<crate::history::HistoryService>>,
-    history: Option<crate::history::HistoryService>,
+    accepted: tokio::sync::oneshot::Sender<Accepted>,
+    intake: Accepted,
 ) -> bool {
-    if candidate.close_reason().is_some() || accepted.send(history).is_err() {
+    if candidate.close_reason().is_some() || accepted.send(intake).is_err() {
         candidate.close(0u32.into(), b"setup cancelled");
         return false;
     }

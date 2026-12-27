@@ -1,3 +1,4 @@
+use super::window_lifecycle::ExitRequest;
 use super::{
     MAX_EVENTS_PER_TICK, MainWindow, Message, RoomTransition, Status, appearance, call_panel,
     chat_actions, chat_media, chat_mentions, contacts, game_overlay, history_search,
@@ -81,6 +82,18 @@ pub(super) fn update<
         .live_video
         .set_visible(!state.tray_visibility.is_hidden());
     refresh_contact_visibility(state);
+    // A timeline reply can arrive in the tray, on the contacts page, or
+    // during a fullscreen call. Retry when the chat is actually shown.
+    let chat_visible = state.window.is_some()
+        && state.room.is_some()
+        && !state.tray_visibility.is_hidden()
+        && state.transition.is_none()
+        && !state.contacts.is_open()
+        && !state.settings.is_open()
+        && state.call_chat_visible();
+    if let Some(position) = state.timeline.position_after_layout(chat_visible) {
+        return Task::batch([task, position]);
+    }
     task
 }
 
@@ -90,6 +103,9 @@ fn main_escape<Workspace: RoomWorkspace, Exporter>(
     state: &MainWindow<Workspace, Exporter>,
     id: window::Id,
 ) -> Message {
+    if state.close_request == Some(ExitRequest::AwaitingHistory) {
+        return Message::CancelExit;
+    }
     if state.call_panel.snapshot.incoming.is_some()
         || state.chat_web.is_open()
         || state.call_panel.selection.is_some()
@@ -244,7 +260,20 @@ fn update_inner<
         }
         Message::Tray(TrayEvent::Exit) => {
             state.settings.cancel_microphone_check();
-            state.close_request = state.window;
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                return state.restore_main();
+            }
+            state.close_request = state.window.map(|_| ExitRequest::Checking);
+        }
+        Message::CancelExit => {
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                state.close_request = None;
+            }
+        }
+        Message::ExitWithoutSaving => {
+            if state.close_request == Some(ExitRequest::AwaitingHistory) {
+                state.close_request = Some(ExitRequest::Confirmed);
+            }
         }
         Message::Tray(TrayEvent::ToggleStartup)
         | Message::Settings(settings::Message::ToggleStartup)
@@ -369,10 +398,7 @@ fn update_inner<
         Message::Call(request) => {
             let end = matches!(request, CallRequest::End);
             if end {
-                state.screen_share.stop_watching(
-                    state.room.as_ref().map(|room| room.session_id),
-                    &mut state.workspace,
-                );
+                state.screen_share.prepare_call_end(&mut state.workspace);
             }
             if state.request_call(request) && end {
                 state.call_panel.voice_page = false;
@@ -921,7 +947,7 @@ fn update_inner<
             if state.settings.poll_backup(&mut state.workspace)
                 || state.settings.restore_is_scheduled()
             {
-                state.close_request = state.window;
+                state.close_request = state.window.map(|_| ExitRequest::Confirmed);
             }
             state.settings.poll_voice(&mut state.workspace);
             if let Some(id) = state.settings.poll_storage() {
@@ -1021,7 +1047,6 @@ fn update_inner<
             let stream_window = stream_window::sync(state);
             return Task::batch([
                 state.deliver_notification(delivery),
-                state.timeline.position_after_layout(),
                 state
                     .clipboard_invitation
                     .take()
@@ -1091,7 +1116,7 @@ fn update_inner<
                 let _ = state.drafts.flush(&mut state.workspace, true);
                 return window::set_mode(id, window::Mode::Hidden);
             }
-            state.close_request = Some(id);
+            state.close_request.get_or_insert(ExitRequest::Checking);
             let geometry = state.capture_geometry(id);
             return geometry.chain(state.close_when_idle());
         }

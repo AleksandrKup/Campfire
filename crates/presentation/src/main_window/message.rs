@@ -88,6 +88,8 @@ pub(super) enum Message {
     WindowResized(window::Id, iced::Size),
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
+    CancelExit,
+    ExitWithoutSaving,
     Activation(WindowActivationEvent),
     MainOpened(window::Id),
     Tray(TrayEvent),

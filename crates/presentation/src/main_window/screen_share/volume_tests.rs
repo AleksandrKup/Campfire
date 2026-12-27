@@ -185,7 +185,7 @@ fn actual_slider_keyboard_and_control_wheel_preview_then_persist_without_release
                 Request::PreviewVolume { .. },
                 Request::SetVolume {
                     volume: 101,
-                    muted: false,
+                    mute: MuteChange::Keep,
                     ..
                 }
             ]
@@ -243,11 +243,71 @@ fn mute_uses_latest_preview_even_before_the_worker_snapshot_arrives() {
         workspace.requests.last(),
         Some(Request::SetVolume {
             volume: 185,
-            muted: true,
+            mute: MuteChange::Toggle,
             ..
         })
     ));
     assert!(panel.volume_saves.is_empty());
+}
+
+#[test]
+fn two_mute_clicks_and_a_slider_save_use_worker_order_before_any_snapshot() {
+    for initial in [false, true] {
+        let mut panel = panel();
+        panel.incoming.get_mut("friend").unwrap().muted = initial;
+        let mut workspace = RecordingWorkspace::default();
+        let session = Some(SessionId::unique());
+        for action in [
+            Message::Mute("friend".into()),
+            Message::EditVolume("friend".into(), 135),
+            Message::SaveVolume("friend".into()),
+            Message::Mute("friend".into()),
+        ] {
+            panel.update(action, session, &mut workspace);
+        }
+        let mut muted = initial;
+        let mut saved = Vec::new();
+        for request in workspace.requests {
+            if let Request::SetVolume { peer, volume, mute } = request {
+                assert_eq!(peer, "friend");
+                muted = mute.apply(muted);
+                saved.push((volume, muted));
+            }
+        }
+        assert_eq!(saved, [(100, !initial), (135, !initial), (135, initial)]);
+        assert!(!panel.has_pending_volume_save());
+    }
+}
+
+#[test]
+fn ending_a_call_does_not_require_a_second_queue_slot_or_a_monitor_ack() {
+    for existing in [false, true] {
+        let mut panel = panel();
+        let mut late = panel.incoming["friend"].clone();
+        late.peer = "other".into();
+        if !existing {
+            panel.apply(Event::MonitorStopped("friend".into()));
+        }
+        let mut workspace = RecordingWorkspace::default();
+        panel.update(
+            Message::Monitor("other".into(), true),
+            Some(SessionId::unique()),
+            &mut workspace,
+        );
+        panel.prepare_call_end(&mut workspace);
+        // The worker handles StopMonitoring inside End, even if the UI has
+        // not seen any Incoming yet. End needs only its own queue slot.
+        assert!(matches!(
+            workspace.requests.as_slice(),
+            [Request::Monitor { peer, enabled: true }] if peer == "other"
+        ));
+        panel.apply(Event::Incoming(late));
+        if existing {
+            panel.apply(Event::MonitorStopped("friend".into()));
+        }
+        panel.apply(Event::MonitorStopped("other".into()));
+        assert!(!panel.has_watchers());
+    }
 }
 
 #[test]

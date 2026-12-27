@@ -223,15 +223,70 @@ fn pending_slider_updates_keep_mute_and_filter_out_departed_peers() {
     assert!(!channels.contains_key("second"));
 }
 
+fn screen_packet(session: u64, sequence: u64) -> Bytes {
+    let mut bytes = Vec::from(*b"CFA2");
+    bytes.extend(session.to_be_bytes());
+    bytes.extend(sequence.to_be_bytes());
+    bytes.extend([32; screen_audio::FRAME_SAMPLES * 4]);
+    Bytes::from(bytes)
+}
+
+#[test]
+fn rewatch_accepts_a_continuing_stream_and_ignores_a_late_previous_session() {
+    use PlaybackChange::{UnwatchScreen, WatchScreen};
+
+    let mut output = output_mixer();
+    let mut frame = [0.0; 2];
+    for (session, start) in [(7, 100), (3, 0), (3, 180)] {
+        let input = Arc::new(ScreenAudioInput::new(output.deafened.clone()));
+        output
+            .control
+            .push(WatchScreen("peer".into(), input.clone(), 1.0));
+        input.submit(screen_packet(session, start));
+        if start == 0 {
+            for _ in 0..2 {
+                input.submit(screen_packet(7, 127));
+                output.render_output(&mut [], 0, |sample| sample);
+            }
+        }
+        for offset in 1..8 {
+            input.submit(screen_packet(session, start + offset));
+        }
+        output.render_output(&mut frame, 0, |sample| sample);
+        assert!(frame[0] > 0.0);
+        assert_eq!(
+            output.mixer.lock().unwrap()["screen:peer"].session,
+            Some(session)
+        );
+        output.control.push(UnwatchScreen("peer".into()));
+    }
+}
+
+#[test]
+fn confirmed_screen_switch_keeps_the_first_packet_across_callbacks() {
+    let mut output = output_mixer();
+    let input = Arc::new(ScreenAudioInput::new(output.deafened.clone()));
+    output.control.push(PlaybackChange::WatchScreen(
+        "peer".into(),
+        input.clone(),
+        1.0,
+    ));
+    input.submit(screen_packet(7, 500));
+    input.submit(screen_packet(4, 0));
+    output.render_output(&mut [], 0, |sample| sample);
+    for sequence in 1..8 {
+        input.submit(screen_packet(4, sequence));
+    }
+    input.submit(screen_packet(7, 501));
+    let mut frame = [0.0; 2];
+    output.render_output(&mut frame, 0, |sample| sample);
+    assert!(frame[0] > 0.0);
+    assert_eq!(output.mixer.lock().unwrap()["screen:peer"].session, Some(4));
+}
+
 #[test]
 fn rapid_deafen_discards_stale_media_but_keeps_subscriptions_and_fresh_packets() {
-    fn packet(sequence: u64) -> Bytes {
-        let mut bytes = Vec::from(*b"CFA2");
-        bytes.extend(7_u64.to_be_bytes());
-        bytes.extend(sequence.to_be_bytes());
-        bytes.extend([32; screen_audio::FRAME_SAMPLES * 4]);
-        Bytes::from(bytes)
-    }
+    let packet = |sequence| screen_packet(7, sequence);
     for callback_while_muted in [false, true] {
         let control = MixerControl::default();
         let deafened = Arc::new(AtomicBool::new(false));

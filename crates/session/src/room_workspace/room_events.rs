@@ -20,9 +20,6 @@ impl Controller {
             // An event can carry one revision, including a replayed snapshot.
             // Leave it in the bounded transport queue while storage catches up.
             // Voice, video and the active write are still polled below.
-            if !session.message_changes.has_capacity() {
-                break;
-            }
             let event = match session.connection.try_room_event() {
                 Ok(event) => event,
                 Err(TryRecvError::Empty) => break,
@@ -123,6 +120,11 @@ impl Controller {
                     &room.id,
                 )));
             }
+            // Drain control events even when edits are backlogged. Only
+            // already-admitted events from the bounded queues may follow.
+            session
+                .connection
+                .set_edits_full(!session.message_changes.has_capacity());
             session.transfers.poll(&self.output);
             if !self.updates.installing() {
                 session.start_next_image(&self.attachment_files, &self.output);
@@ -286,7 +288,6 @@ impl Controller {
             Event::FileOfferFinished { success } => {
                 session.transfers.offer_finished(success, &self.output)
             }
-            Event::DownloadStarted { id, progress } => session.transfers.started(&id, progress),
             // The notification may arrive after poll has completed this download
             // and verification has started for the same ID. Only the progress
             // belonging to the current operation can finish it.

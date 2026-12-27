@@ -175,6 +175,7 @@ pub(crate) mod tests {
                 room::protocol::write_wire(
                     &mut send_stream,
                     &RoomMessage::SecureHello {
+                        chat_stream: false,
                         admission_delegations: Vec::new(),
                         access_decisions: Vec::new(),
                         invitation: Box::new(invite.clone()),

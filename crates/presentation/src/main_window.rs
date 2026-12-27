@@ -434,7 +434,7 @@ struct MainWindow<Workspace, Exporter> {
     tray: SystemTray,
     tray_visibility: Visibility,
     startup_changing: bool,
-    close_request: Option<window::Id>,
+    close_request: Option<window_lifecycle::ExitRequest>,
     settings: settings::Panels<Exporter>,
 }
 

@@ -713,6 +713,60 @@ pub(crate) fn a_resumed_creator_recovers_a_returning_member_without_changing_its
     run_guest_recovery(false, RecoveryObservation::Membership).unwrap();
 }
 
+fn legacy_chat_roundtrip(
+    runtime: &tokio::runtime::Runtime,
+    host: &RoomHandle,
+    guest: iroh::EndpointId,
+    send: &mut iroh::endpoint::SendStream,
+    receive: &mut iroh::endpoint::RecvStream,
+) -> anyhow::Result<()> {
+    use super::{
+        RoomMessage,
+        protocol::{read_wire, write_wire},
+    };
+    use anyhow::ensure;
+    use std::sync::atomic::Ordering;
+
+    // This peer omits chat_stream in its hello, like releases up to 0.2.25.
+    // Once the roster is confirmed, both directions must still use stream 0.
+    host.commands
+        .blocking_send(super::tests::text_command("old wire"))?;
+    let message = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let RoomMessage::Text(message) = read_wire(receive).await? {
+                    break Ok::<_, anyhow::Error>(message);
+                }
+            }
+        })
+        .await?
+    })?;
+    ensure!(message.text == "old wire");
+    host.edits_full.store(true, Ordering::Release);
+    runtime.block_on(async {
+        write_wire(send, &RoomMessage::Text(message)).await?;
+        write_wire(
+            send,
+            &RoomMessage::Presence(super::Presence {
+                muted: true,
+                ..Default::default()
+            }),
+        )
+        .await
+    })?;
+    let guest_id = guest.to_string();
+    super::tests::event_matching(host, |event| {
+        assert!(!matches!(event, Event::Message(message) if message.author == guest_id));
+        matches!(event, Event::Members(members) if members.iter().any(|member| member.address.id == guest && member.presence.muted))
+    });
+    host.edits_full.store(false, Ordering::Release);
+    super::tests::event_matching(
+        host,
+        |event| matches!(event, Event::Message(message) if message.author == guest_id && message.text == "old wire"),
+    );
+    Ok(())
+}
+
 pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale_address()
 -> anyhow::Result<()> {
     use super::{
@@ -744,6 +798,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     let unused = std::net::UdpSocket::bind("127.0.0.1:0")?;
     let advertised = iroh::EndpointAddr::new(guest.id()).with_ip_addr(unused.local_addr()?);
     let hello = |permit| RoomMessage::SecureHello {
+        chat_stream: false,
         admission_delegations: vec![],
         access_decisions: vec![],
         invitation: Box::new(invitation.clone()),
@@ -788,6 +843,7 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
     }]);
     runtime.block_on(write_wire(&mut send, &confirmation))?;
     members(&host, 2);
+    legacy_chat_roundtrip(&runtime, &host, guest.id(), &mut send, &mut receive)?;
     stop(host);
     drop((send, receive, connection));
 
@@ -816,8 +872,10 @@ pub(crate) fn restarted_creator_reaches_an_admitted_peer_that_advertised_a_stale
         .await
         .context("Creator did not recover using the authenticated direct path")?
     });
-    if recovered.is_ok() {
+    let mut recovered = recovered;
+    if let Ok((_, send, receive)) = &mut recovered {
         members(&host, 2);
+        legacy_chat_roundtrip(&runtime, &host, guest.id(), send, receive)?;
     }
     stop(host);
     runtime.block_on(guest.close());

@@ -808,6 +808,9 @@ pub mod room {
         pub fn real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot() {
             crate::room::tests::real_quic_delivers_one_message_with_all_files_and_downloads_each_snapshot()
         }
+        pub fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in_order() {
+            crate::room::tests::chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in_order()
+        }
         pub fn outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked() {
             crate::room::tests::outgoing_media_continues_while_chat_history_write_and_room_events_are_blocked()
         }

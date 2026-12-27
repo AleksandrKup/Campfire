@@ -160,6 +160,15 @@ impl From<room::RoomHandle> for RoomConnection {
 }
 
 impl RoomConnection {
+    // The change queue and the archive can fill independently. Only the
+    // reader for chat traffic should wait while the writer catches up.
+    pub fn set_edits_full(&self, full: bool) {
+        use std::sync::atomic::Ordering;
+        if self.runtime.edits_full.load(Ordering::Relaxed) != full {
+            self.runtime.edits_full.store(full, Ordering::Release);
+        }
+    }
+
     pub fn try_room_event(&self) -> Result<room::Event, std::sync::mpsc::TryRecvError> {
         self.runtime.events.try_recv()
     }

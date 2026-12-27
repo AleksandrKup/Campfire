@@ -231,6 +231,28 @@ pub async fn download(
     result
 }
 
+impl super::DownloadRequest {
+    /// Shutdown or an offline peer can prevent the normal worker from starting.
+    /// Let the store discard an explicitly cancelled prefix under its usual lock.
+    pub(crate) async fn discard_cancelled(&self, store: &impl DownloadStorage) -> bool {
+        if !self.progress.discard_partial() {
+            return false;
+        }
+        let error = match store
+            .begin_download(&self.attachment, &|| self.progress.stop_request())
+            .await
+        {
+            Err(error) => begin_download_error(error),
+            Ok(partial) => match partial.close(true).await {
+                Ok(()) => cancellation_error(),
+                Err(error) => anyhow::Error::from_boxed(error),
+            },
+        };
+        self.progress.fail(&error);
+        true
+    }
+}
+
 fn begin_download_error(error: AttachmentIoError) -> anyhow::Error {
     if error.is::<DownloadCancelled>() {
         cancellation_error()

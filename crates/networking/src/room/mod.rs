@@ -181,7 +181,7 @@ pub enum Command {
     },
     Download {
         peer: String,
-        attachment: crate::chat::attachments::Attachment,
+        request: crate::files::DownloadRequest,
     },
     VerifyFile(crate::chat::attachments::Attachment),
     #[cfg(feature = "test-support")]
@@ -230,10 +230,6 @@ pub enum Event {
     FileSaved {
         id: String,
         path: PathBuf,
-    },
-    DownloadStarted {
-        id: String,
-        progress: std::sync::Arc<crate::files::progress::TransferProgress>,
     },
     FileVerified {
         id: String,
@@ -293,6 +289,7 @@ pub struct RoomHandle {
     contact_address: tokio::sync::watch::Sender<Option<EndpointAddr>>,
     pub events: standard_channel::Receiver<Event>,
     initial_history: event_bridge::InitialHistory,
+    pub(crate) edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
     pub system_audio: mpsc::Sender<Bytes>,
@@ -358,6 +355,7 @@ enum InternalRoomEvent {
         step: connections::LinkStep,
     },
     Received(String, usize, RoomMessage),
+    Chat(String, usize, RoomMessage, mpsc::OwnedPermit<Event>),
     VideoKeyframeRequested(String, usize),
     Disconnected(
         String,
@@ -391,6 +389,7 @@ struct RoomChannels {
     shared_endpoint: Option<super::shared_endpoint::SharedEndpoint>,
     identity_store: Arc<dyn IdentityStore>,
     history: Option<crate::history::HistoryService>,
+    edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "test-support")]
     fixture_listen_only: bool,
     private_call_members: Option<std::collections::BTreeSet<iroh::PublicKey>>,
@@ -398,6 +397,7 @@ struct RoomChannels {
     shutdown: tokio::sync::watch::Receiver<bool>,
     contact_address: tokio::sync::watch::Receiver<Option<EndpointAddr>>,
     events: mpsc::Sender<Event>,
+    chat_events: mpsc::Sender<Event>,
     audio: voice::VoiceQueueReceiver,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
@@ -541,7 +541,13 @@ fn start_with_private_members(
         identity_store,
     } = storage;
     let initial_history = event_bridge::InitialHistory::default();
-    let (events, event_receiver) = event_bridge::channel(
+    let edits_full = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+    let room_edits_full = edits_full.clone();
+    let event_bridge::Channels {
+        control: events,
+        chat: chat_events,
+        output: event_receiver,
+    } = event_bridge::channel(
         history.clone(),
         shutdown_requested.clone(),
         initial_history.clone(),
@@ -587,6 +593,7 @@ fn start_with_private_members(
                     shared_endpoint,
                     identity_store,
                     history,
+                    edits_full: room_edits_full,
                     #[cfg(feature = "test-support")]
                     fixture_listen_only,
                     private_call_members,
@@ -594,6 +601,7 @@ fn start_with_private_members(
                     shutdown: shutdown_requested,
                     contact_address: contact_updates,
                     events: events.clone(),
+                    chat_events,
                     audio: audio_receiver,
                     audio_events,
                     voice_route,
@@ -624,6 +632,7 @@ fn start_with_private_members(
         contact_address,
         events: event_receiver,
         initial_history,
+        edits_full,
         audio,
         audio_events: audio_event_receiver,
         system_audio,

@@ -1,8 +1,8 @@
-use super::super::{Event, InternalRoomEvent, Member, random_id, timestamp};
+use super::super::{Command, Event, InternalRoomEvent, Member, random_id, timestamp};
 use super::ConnectedPeers;
 use crate::{
     chat::{ChatMessage, MAX_CHAT_MESSAGE_BYTES},
-    files::{Registry, progress::TransferProgress, uploads::Uploads},
+    files::{DownloadRequest, Registry, progress::TransferProgress, uploads::Uploads},
     history::HistoryService,
 };
 use campfire_application::{
@@ -138,29 +138,27 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
     pub(super) async fn download(
         &mut self,
         peer: &str,
-        attachment: Attachment,
+        request: DownloadRequest,
         peers: &ConnectedPeers,
         events: &mpsc::Sender<Event>,
     ) {
         self.downloads
             .retain(|_, download| !download.worker.is_finished());
-        if let Some(download) = self.downloads.get(&attachment.id) {
-            let _ = events
-                .send(Event::DownloadStarted {
-                    id: attachment.id,
-                    progress: download.progress.clone(),
-                })
-                .await;
+        if self
+            .downloads
+            .get(&request.attachment.id)
+            .is_some_and(|download| download.progress.snapshot().phase.active())
+        {
+            request.progress.fail(&anyhow::anyhow!(
+                "Этот файл уже скачивается другим заданием"
+            ));
             return;
         }
-        let progress = Arc::new(TransferProgress::new(attachment.size));
-        let _ = events
-            .send(Event::DownloadStarted {
-                id: attachment.id.clone(),
-                progress: progress.clone(),
-            })
-            .await;
         if let Some((_, connection, _)) = peers.get(peer) {
+            let DownloadRequest {
+                attachment,
+                progress,
+            } = request;
             let connection = connection.clone();
             let attachment_files = self.storage.clone();
             let events = events.clone();
@@ -191,8 +189,10 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
             });
             self.downloads
                 .insert(id, ActiveDownload { progress, worker });
-        } else {
-            progress.fail(&anyhow::anyhow!("Отправитель файла сейчас не в сети"));
+        } else if !request.discard_cancelled(&self.storage).await {
+            request
+                .progress
+                .fail(&anyhow::anyhow!("Отправитель файла сейчас не в сети"));
             let _ = events.send(Event::Status(Notice::SenderOffline)).await;
         }
     }
@@ -271,7 +271,8 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
         message
     }
 
-    pub(super) async fn stop(&mut self) {
+    pub(super) async fn stop(&mut self, commands: &mut mpsc::Receiver<Command>) {
+        commands.close();
         for download in self.downloads.values() {
             download.progress.pause_download();
         }
@@ -283,6 +284,12 @@ impl<Storage: OutgoingAttachments + DownloadStorage + LocalCopies + Clone + 'sta
         }
         for (_, download) in self.downloads.drain() {
             let _ = download.worker.await;
+        }
+        // The shutdown signal can beat commands that the session already queued.
+        while let Ok(command) = commands.try_recv() {
+            if let Command::Download { request, .. } = command {
+                request.discard_cancelled(&self.storage).await;
+            }
         }
     }
 }

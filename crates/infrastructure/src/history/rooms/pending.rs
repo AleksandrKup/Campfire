@@ -17,8 +17,13 @@ const RETRY_HIGH_WATER_MARK: usize = 128;
 
 type PendingMessages<R> = HashMap<String, VecDeque<Arc<HistoryRecord<R>>>>;
 
+#[derive(Default)]
+struct Writer {
+    retry_running: bool,
+}
+
 pub(super) struct PendingHistory<R: Reply> {
-    writer: Mutex<()>,
+    writer: Mutex<Writer>,
     messages: Mutex<PendingMessages<R>>,
 }
 
@@ -58,7 +63,7 @@ impl<R: Reply> HistoryStorage<R> {
         message: &ChatMessage<R>,
         received_at: u64,
     ) -> Option<u64> {
-        let _writer = self.pending.writer.lock().unwrap();
+        let mut writer = self.pending.writer.lock().unwrap();
         let had_pending = self.pending.messages.lock().unwrap().contains_key(room);
         if !had_pending {
             match self.append_located(room, message, received_at) {
@@ -67,7 +72,6 @@ impl<R: Reply> HistoryStorage<R> {
             }
         }
         let mut pending = self.pending.messages.lock().unwrap();
-        let start_worker = pending.is_empty();
         pending
             .entry(room.to_owned())
             .or_default()
@@ -76,16 +80,33 @@ impl<R: Reply> HistoryStorage<R> {
                 local_received_at: Some(received_at),
             }));
         drop(pending);
-        if start_worker {
+        if !writer.retry_running {
             let storage = self.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_secs(2));
-                while !storage.retry_pending_messages() {
-                    thread::sleep(Duration::from_secs(2));
-                }
-            });
+            match thread::Builder::new()
+                .name("campfire-history-retry".into())
+                .spawn(move || storage.run_retries())
+            {
+                Ok(_) => writer.retry_running = true,
+                Err(error) => eprintln!("start history retry: {error}"),
+            }
         }
         None
+    }
+
+    fn run_retries(&self) {
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            self.retry_pending_messages();
+            // A shutdown flush may empty the queue while this worker sleeps.
+            // Check for new rows and retire under the same lock as enqueue.
+            let mut writer = self.pending.writer.lock().unwrap();
+            if Arc::strong_count(&self.pending) == 1
+                || self.pending.messages.lock().unwrap().is_empty()
+            {
+                writer.retry_running = false;
+                return;
+            }
+        }
     }
 
     // Serialize a single append with its dequeue. Other rooms must be able to
@@ -348,5 +369,22 @@ pub mod test_support {
         assert_eq!(storage.write_state(), HistoryWriteState::Idle);
         assert_eq!(storage.load(&other_room).unwrap().len(), 3);
         assert_eq!(catalog(&other_room, false), expected);
+
+        // Model the interval between a forced flush and the sleeping worker's
+        // next retry. A second failure must not create another worker.
+        let next = HistoryStorage::new(storage.directory.clone(), |_| true);
+        let retry = next.clone();
+        let waiting_room = "d".repeat(64);
+        let waiting_path = next.room_path(&waiting_room).unwrap();
+        fs::create_dir(&waiting_path).unwrap();
+        next.pending.writer.lock().unwrap().retry_running = true;
+        assert!(
+            next.queue_message(&waiting_room, &other_author, 51)
+                .is_none()
+        );
+        assert_eq!(Arc::strong_count(&next.pending), 2);
+        fs::remove_dir(waiting_path).unwrap();
+        assert!(retry.flush_pending_messages());
+        assert_eq!(next.load(&waiting_room).unwrap().len(), 1);
     }
 }

@@ -278,7 +278,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             }
             RoomEvent::Updates(snapshot) => {
                 if snapshot.status == campfire_application::updates::Status::InstallerStarted {
-                    self.close_request = self.window;
+                    self.close_request = self
+                        .window
+                        .map(|_| super::window_lifecycle::ExitRequest::Confirmed);
                 }
                 self.settings.apply_update(snapshot);
             }

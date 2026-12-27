@@ -392,7 +392,6 @@ impl Session {
 
     pub(super) fn queue_change(&mut self, author: String, change: MessageChange) {
         // poll_room reserves space before consuming a network event.
-        debug_assert!(self.message_changes.has_capacity());
         if self
             .index
             .row(&MessageKey::from_parts(&author, &change.message_id))

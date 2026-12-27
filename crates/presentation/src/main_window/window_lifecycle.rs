@@ -1,9 +1,49 @@
 use super::{MainWindow, Message, appearance, window_geometry};
 use crate::WindowActivation;
 use campfire_application::{
-    profile::preferences::Appearance, room::RoomWorkspace, session::QueueUnavailable,
+    history::HistoryWriteState, profile::preferences::Appearance, room::RoomWorkspace,
+    session::QueueUnavailable,
 };
 use iced::{Task, window};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ExitRequest {
+    Checking,
+    AwaitingHistory,
+    Confirmed,
+}
+
+impl ExitRequest {
+    fn after_history_check(self, state: HistoryWriteState) -> Self {
+        match (self, state) {
+            (Self::Confirmed, _) | (_, HistoryWriteState::Idle) => Self::Confirmed,
+            (_, HistoryWriteState::Retrying | HistoryWriteState::Full) => Self::AwaitingHistory,
+            (_, HistoryWriteState::Writing) => self,
+        }
+    }
+}
+
+#[test]
+fn exit_preserves_queued_history_until_recovered_or_explicitly_discarded() {
+    use ExitRequest::{AwaitingHistory, Checking, Confirmed};
+    use HistoryWriteState::{Full, Idle, Retrying, Writing};
+
+    assert_eq!(Checking.after_history_check(Idle), Confirmed);
+    assert_eq!(Checking.after_history_check(Writing), Checking);
+    for failure in [Retrying, Full] {
+        assert_eq!(Checking.after_history_check(failure), AwaitingHistory);
+        assert_eq!(
+            AwaitingHistory.after_history_check(failure),
+            AwaitingHistory
+        );
+        assert_eq!(Confirmed.after_history_check(failure), Confirmed);
+    }
+    assert_eq!(
+        AwaitingHistory.after_history_check(Writing),
+        AwaitingHistory
+    );
+    assert_eq!(AwaitingHistory.after_history_check(Idle), Confirmed);
+}
 
 impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     pub(super) fn sync_desktop_palette(&self, previous: Appearance) -> Task<Message> {
@@ -23,9 +63,10 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     where
         Workspace: campfire_application::screen_share::Workspace,
     {
-        if self.close_request.is_some() {
-            self.screen_share.flush_volumes(&mut self.workspace, true);
-        }
+        let Some(request) = self.close_request else {
+            return Task::none();
+        };
+        self.screen_share.flush_volumes(&mut self.workspace, true);
         if !self.screen_share.has_pending_volume_save()
             && !self.settings.is_writing()
             && !self.overlay.needs_poll()
@@ -37,9 +78,20 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && !self.reactions.is_busy()
             && !self.files.is_sending()
             && !self.call_panel.layout_pending
-            && self.close_request.is_some()
             && self.drafts.flush(&mut self.workspace, true) != Err(QueueUnavailable::Full)
         {
+            match request.after_history_check(self.workspace.history_write_state()) {
+                ExitRequest::Checking => return Task::none(),
+                ExitRequest::AwaitingHistory => {
+                    if request == ExitRequest::AwaitingHistory {
+                        return Task::none();
+                    }
+                    self.close_request = Some(ExitRequest::AwaitingHistory);
+                    self.chat_web.close();
+                    return self.restore_main();
+                }
+                ExitRequest::Confirmed => {}
+            }
             self.close_request = None;
             self.chat_web.close();
             return iced::exit();

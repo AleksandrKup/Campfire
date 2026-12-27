@@ -1,4 +1,5 @@
 use super::{Event, timestamp};
+use crate::event_queue::deliver;
 use crate::{
     chat::MessageKey,
     history::{HistoryService, Startup},
@@ -40,50 +41,103 @@ impl InitialHistory {
     }
 }
 
+/// The archive can be slow or briefly unavailable. A write must not hold up
+/// an already connected peer's presence, call or screen-share control.
+pub(super) struct Channels {
+    pub(super) control: mpsc::Sender<Event>,
+    pub(super) chat: mpsc::Sender<Event>,
+    pub(super) output: Receiver<Event>,
+}
+
 pub(super) fn channel(
     history: Option<HistoryService>,
     shutdown: watch::Receiver<bool>,
     initial_history: InitialHistory,
-) -> (mpsc::Sender<Event>, Receiver<Event>) {
-    let mut room_id = None;
-    let mut seen = HashSet::new();
-    crate::event_queue::channel(shutdown, move |event| {
-        match event {
-            Event::Ready { invite, .. } if room_id.is_none() => {
-                let id = invite.room_id();
-                if let Some(history) = &history {
-                    let snapshot = history
-                        .build_timeline(&id)
-                        .map_err(anyhow::Error::from_boxed);
-                    if let Ok(startup) = &snapshot {
-                        seen.extend(startup.index.keys().cloned());
-                    }
-                    initial_history.0.lock().unwrap().startup = Some((id.clone(), snapshot));
-                }
-                room_id = Some(id);
+) -> Channels {
+    let Some(history) = history else {
+        let (control, output) = crate::event_queue::channel(shutdown, |_| None);
+        return Channels {
+            chat: control.clone(),
+            control,
+            output,
+        };
+    };
+
+    let (chat, waiting) = mpsc::channel(128);
+    let mut setup = Some((waiting, history, initial_history));
+    let (control, output) = crate::event_queue::dispatch(move |event, ready| {
+        // Establish the index and publish Ready before either source can
+        // deliver a chat row to the session. Opening a failed room must not
+        // leave a background writer waiting for a start signal.
+        if let Event::Ready { invite, .. } = &event
+            && let Some((waiting, history, initial_history)) = setup.take()
+        {
+            let id = invite.room_id();
+            let snapshot = history
+                .build_timeline(&id)
+                .map_err(anyhow::Error::from_boxed);
+            let mut seen = HashSet::new();
+            if let Ok(startup) = &snapshot {
+                seen.extend(startup.index.keys().cloned());
             }
-            Event::Message(message) if let (Some(history), Some(id)) = (&history, &room_id) => {
-                let key = MessageKey::from(&*message);
-                if seen.contains(&key) {
-                    return None;
-                }
-                let received_at = timestamp();
-                let offset = history.queue_message(id, message, received_at);
-                initial_history
-                    .0
-                    .lock()
-                    .unwrap()
-                    .saved
-                    .insert(key.clone(), (offset, received_at));
-                seen.insert(key);
-                if offset.is_none() {
-                    return Some(Event::Status(Notice::HistoryWritePending));
-                }
-            }
-            _ => {}
+            initial_history.0.lock().unwrap().startup = Some((id.clone(), snapshot));
+            deliver(ready, &shutdown, event);
+            let ready = ready.clone();
+            let shutdown = shutdown.clone();
+            let archive = RoomWriter {
+                history,
+                id,
+                initial_history,
+                seen,
+            };
+            std::thread::spawn(move || archive.run(waiting, &ready, &shutdown));
+        } else {
+            deliver(ready, &shutdown, event);
         }
-        None
-    })
+    });
+    Channels {
+        control,
+        chat,
+        output,
+    }
+}
+
+struct RoomWriter {
+    history: HistoryService,
+    id: String,
+    initial_history: InitialHistory,
+    seen: HashSet<MessageKey>,
+}
+
+impl RoomWriter {
+    fn run(
+        mut self,
+        mut waiting: mpsc::Receiver<Event>,
+        ready: &std::sync::mpsc::SyncSender<Event>,
+        shutdown: &watch::Receiver<bool>,
+    ) {
+        while let Some(event) = waiting.blocking_recv() {
+            let mut unsaved = false;
+            if let Event::Message(message) = &event {
+                let key = MessageKey::from(message);
+                if self.seen.insert(key.clone()) {
+                    let received_at = timestamp();
+                    let offset = self.history.queue_message(&self.id, message, received_at);
+                    self.initial_history
+                        .0
+                        .lock()
+                        .unwrap()
+                        .saved
+                        .insert(key, (offset, received_at));
+                    unsaved = offset.is_none();
+                }
+            }
+            deliver(ready, shutdown, event);
+            if unsaved {
+                deliver(ready, shutdown, Event::Status(Notice::HistoryWritePending));
+            }
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -109,7 +163,11 @@ pub(crate) mod tests {
         let room_id = invite.room_id();
         let (_stop, shutdown) = watch::channel(false);
         let initial_history = InitialHistory::default();
-        let (pending, ready) = channel(
+        let Channels {
+            control: pending,
+            chat,
+            output: ready,
+        } = channel(
             Some(Arc::new(history.clone())),
             shutdown,
             initial_history.clone(),
@@ -134,16 +192,33 @@ pub(crate) mod tests {
             media: None,
             reply_to: None,
         };
-        for _ in 0..2 {
-            pending
-                .blocking_send(Event::Message(message.clone()))
-                .ok()
-                .unwrap();
-        }
         assert!(matches!(
             ready.recv_timeout(Duration::from_secs(2)),
             Ok(Event::Ready { .. })
         ));
+        let paused = history.pause_appends();
+        for _ in 0..2 {
+            chat.blocking_send(Event::Message(message.clone()))
+                .ok()
+                .unwrap();
+        }
+        // A physical write blocked after accepting the first message must
+        // not block the next roster update on the same connection.
+        use campfire_application::history::{HistoryWriteState, RoomHistory};
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while history.write_state() != HistoryWriteState::Writing {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        pending
+            .blocking_send(Event::Members(Vec::new()))
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            ready.recv_timeout(Duration::from_secs(2)),
+            Ok(Event::Members(_))
+        ));
+        drop(paused);
         for _ in 0..2 {
             assert!(matches!(
                 ready.recv_timeout(Duration::from_secs(2)),

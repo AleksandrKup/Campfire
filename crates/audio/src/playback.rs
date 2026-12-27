@@ -96,8 +96,27 @@ impl PlaybackChannel {
             return;
         }
         for packet in batch.drain(..) {
+            let (first, packet) = if self
+                .session
+                .is_some_and(|session| session != packet.session)
+            {
+                if self.retired_sessions.contains(&packet.session) {
+                    continue;
+                }
+                let screen = self.screen_playback.as_mut().unwrap();
+                let Some((first, next)) = screen.buffer.confirm_switch(packet) else {
+                    continue;
+                };
+                (Some(first), next)
+            } else {
+                (None, packet)
+            };
             if self.accepts_session(packet.session) {
-                self.screen_playback.as_mut().unwrap().buffer.insert(packet);
+                let buffer = &mut self.screen_playback.as_mut().unwrap().buffer;
+                if let Some(first) = first {
+                    buffer.insert(first);
+                }
+                buffer.insert(packet);
             }
         }
     }

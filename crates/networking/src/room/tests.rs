@@ -8,7 +8,7 @@ use super::protocol::{read_wire, write_wire};
 use super::start_automatically_approved_fixture as start;
 use super::*;
 
-fn text_command(text: impl Into<String>) -> Command {
+pub(super) fn text_command(text: impl Into<String>) -> Command {
     Command::Text {
         id: crate::identifiers::random_id(),
         channel: crate::chat::channels::TextChannel::General,
@@ -114,7 +114,7 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
             .commands
             .blocking_send(Command::Download {
                 peer: host_id.clone(),
-                attachment: attachment.clone(),
+                request: attachment.clone().into(),
             })
             .unwrap();
         let Event::FileSaved { path, .. } = event_matching(
@@ -146,6 +146,88 @@ pub(crate) fn real_quic_delivers_one_message_with_all_files_and_downloads_each_s
     let records = history.load(&room).unwrap();
     assert_eq!(records[0].message.attachments, message.attachments);
     assert_eq!(records[0].message.channel, TextChannel::Media);
+    guest.stop_and_wait().unwrap();
+    host.stop_and_wait().unwrap();
+}
+
+pub(crate) fn chat_pressure_never_blocks_watch_or_voice_route_and_then_drains_in_order() {
+    use crate::voice_channels::VoiceChannel;
+    use std::sync::atomic::Ordering;
+    let root = crate::storage::test_fixture_root().join(format!("chat-control-{}", random_id()));
+    let settings = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let host = start(settings("host"), "Host".into(), None, true);
+    let (invitation, host_id) = super::admission_tests::ready(&host);
+    let guest = start(settings("guest"), "Guest".into(), Some(invitation), true);
+    let (_, guest_id) = super::admission_tests::ready(&guest);
+    event_matching(
+        &host,
+        |event| matches!(event, Event::Members(members) if members.len()==2),
+    );
+    join_fixture_voice(&[&host, &guest]);
+    host.commands
+        .blocking_send(Command::Presence(Presence {
+            sharing: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Members(members) if members.iter().any(|member| member.presence.sharing)),
+    );
+
+    // More than the legacy reserve, without filling a normal outbound queue.
+    const RECORDS: usize = 24;
+    host.edits_full.store(true, Ordering::Release);
+    for index in 0..RECORDS {
+        guest
+            .commands
+            .blocking_send(text_command(index.to_string()))
+            .unwrap();
+    }
+    event_matching(
+        &guest,
+        |event| matches!(event, Event::Message(message) if message.text == (RECORDS - 1).to_string()),
+    );
+    guest
+        .commands
+        .blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: true,
+        })
+        .unwrap();
+    guest.audio.select_channel(Some(VoiceChannel::Games));
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if
+            members.iter().any(|member| member.address.id.to_string() == guest_id && member.presence.voice_channel == Some(VoiceChannel::Games)) &&
+            members.iter().any(|member| member.address.id.to_string() == host_id && member.presence.stream_viewers.iter().any(|peer| peer.to_string() == guest_id)))
+    });
+    guest
+        .commands
+        .blocking_send(Command::Watch {
+            peer: host_id.clone(),
+            enabled: false,
+        })
+        .unwrap();
+    event_matching(&host, |event| {
+        assert!(!matches!(event, Event::Message(_)));
+        matches!(event, Event::Members(members) if members.len() == 2 && members.iter().any(|member| member.address.id.to_string() == host_id && member.presence.stream_viewers.is_empty()))
+    });
+
+    host.edits_full.store(false, Ordering::Release);
+    for index in 0..RECORDS {
+        let Event::Message(message) =
+            event_matching(&host, |event| matches!(event, Event::Message(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(message.text, index.to_string());
+        assert_eq!(message.author, guest_id);
+    }
     guest.stop_and_wait().unwrap();
     host.stop_and_wait().unwrap();
 }
@@ -355,7 +437,7 @@ pub(crate) fn real_quic_deleting_a_message_stops_new_downloads_without_leaving_t
         .commands
         .blocking_send(Command::Download {
             peer: host_id,
-            attachment,
+            request: attachment.into(),
         })
         .unwrap();
     event_matching(&guest, |event| match event {
@@ -539,7 +621,7 @@ pub(crate) fn real_quic_text_and_asynchronous_file_preparation_keep_the_selected
         .commands
         .blocking_send(Command::Download {
             peer: host_id,
-            attachment: file.files().next().unwrap().clone(),
+            request: file.files().next().unwrap().clone().into(),
         })
         .unwrap();
     let Event::FileSaved { path, .. } =
@@ -1233,6 +1315,7 @@ pub(crate) async fn discarded_link_does_not_emit_room_events() {
     write_wire(
         &mut send_stream,
         &RoomMessage::SecureHello {
+            chat_stream: false,
             admission_delegations: Vec::new(),
             access_decisions: Vec::new(),
             invitation: Box::new(invite),
@@ -1726,6 +1809,7 @@ pub(crate) fn a_shared_udp_port_does_not_accept_an_invitation_for_a_different_ro
             write_wire(
                 &mut sending,
                 &RoomMessage::SecureHello {
+                    chat_stream: false,
                     admission_delegations: Vec::new(),
                     access_decisions: Vec::new(),
                     invitation: Box::new(old_invitation),

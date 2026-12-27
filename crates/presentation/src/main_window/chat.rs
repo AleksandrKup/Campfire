@@ -436,7 +436,9 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
         .spacing(spacer + density.message_gap())
         .padding([18, CONVERSATION_GUTTER])
         .width(Length::Fill);
+    let mut keys = Vec::with_capacity(rows.len());
     if messages.peek().is_none() {
+        keys.push(Id::new("empty-chat"));
         entries = entries.push(
             text(state.copy.no_messages)
                 .size(15)
@@ -445,6 +447,7 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
     }
     let mut originals = None;
     for entry in messages {
+        keys.push(entry.widget_id.clone());
         let original = entry.message.reply_to.as_ref().and_then(|target| {
             let by_identity =
                 originals.get_or_insert_with(|| reply_sources(rows.iter().map(|row| &row.message)));
@@ -459,7 +462,7 @@ fn timeline<Workspace: RoomWorkspace, Exporter>(
                 .width(Length::Fill),
         );
     }
-    scrollable(conversation(entries))
+    scrollable(conversation(super::layout::message_rows(entries, keys)))
         .style(appearance::fields::scrollable)
         .id(super::timeline::scroll_id())
         .on_scroll(Message::TimelineScroll)

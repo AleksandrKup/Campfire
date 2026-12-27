@@ -4,8 +4,9 @@ use campfire_application::{
     devices::GraphicsAdapter,
     media_statistics::VideoSummary,
     screen_share::{
-        AudioApplicationId, EncoderMode, Error, Event, Incoming, Outgoing, Preferences, Preview,
-        Request, ScreenAudioSelection, ShareQuality, ShareResolution, StartRequest, Workspace,
+        AudioApplicationId, EncoderMode, Error, Event, Incoming, MuteChange, Outgoing, Preferences,
+        Preview, Request, ScreenAudioSelection, ShareQuality, ShareResolution, StartRequest,
+        Workspace,
     },
     session::{QueueUnavailable, SessionId},
 };
@@ -518,7 +519,7 @@ impl Panel {
                         Request::SetVolume {
                             peer: peer.clone(),
                             volume,
-                            muted: !stream.muted,
+                            mute: MuteChange::Toggle,
                         },
                     )
                     .map(|()| {
@@ -531,21 +532,11 @@ impl Panel {
         }
     }
 
-    pub(super) fn stop_watching(
-        &mut self,
-        session: Option<SessionId>,
-        workspace: &mut impl Workspace,
-    ) {
+    pub(super) fn prepare_call_end(&mut self, workspace: &mut impl Workspace) {
         self.flush_volumes(workspace, true);
         if self.dialog {
             self.dialog = false;
             self.stop_preview(workspace);
-        }
-        if let Some(session) = session
-            && self.has_watchers()
-            && let Err(error) = workspace.screen_share(session, Request::StopMonitoring)
-        {
-            self.error = Some(error);
         }
     }
 
@@ -576,16 +567,16 @@ impl Panel {
             self.volume_saves.remove(peer);
             return Ok(());
         };
-        let Some(stream) = self.incoming.get(peer) else {
+        if !self.incoming.contains_key(peer) {
             self.volume_saves.remove(peer);
             return Ok(());
-        };
+        }
         let result = workspace.screen_share(
             session,
             Request::SetVolume {
                 peer: peer.to_owned(),
                 volume,
-                muted: stream.muted,
+                mute: MuteChange::Keep,
             },
         );
         if result == Err(Error::Queue(QueueUnavailable::Full)) {

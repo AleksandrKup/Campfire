@@ -104,8 +104,7 @@ impl Timeline {
     }
 
     pub(super) fn window_visible_at_bottom(&self) -> bool {
-        !self.positioning
-            && self.pending.is_none()
+        self.pending.is_none()
             && self.placement.is_none()
             && self.loaded.as_ref().is_none_or(|window| !window.newer)
             && self.position.is_none_or(|position| position <= 2.0)
@@ -119,7 +118,7 @@ impl Timeline {
     ) -> Option<(Anchor, Placement)> {
         let current = viewport.absolute_offset().y;
         let previous = self.position.replace(current);
-        if self.pending.is_some() || self.placement.is_some() || self.positioning {
+        if self.pending.is_some() || self.placement.is_some() {
             return None;
         }
         let (older, newer) = self
@@ -160,6 +159,7 @@ impl Timeline {
     ) {
         self.ticket = self.ticket.wrapping_add(1);
         self.pending = None;
+        self.placement = None;
         self.positioning = false;
         let request = Request {
             session: room.session_id,
@@ -267,13 +267,22 @@ impl Timeline {
         }
     }
 
-    pub(super) fn position_after_layout(&mut self) -> Task<Message> {
-        let Some(placement) = self.placement.take() else {
-            return Task::none();
-        };
+    pub(super) fn position_after_layout(&mut self, visible: bool) -> Option<Task<Message>> {
+        // Keep the anchor until the measurement is accepted. If the chat
+        // disappears, its old layout may no longer fit when it returns.
+        if !visible {
+            if std::mem::take(&mut self.positioning) {
+                self.ticket = self.ticket.wrapping_add(1);
+            }
+            return None;
+        }
+        if self.positioning {
+            return None;
+        }
+        let placement = self.placement.as_ref()?;
         self.positioning = true;
         let ticket = self.ticket;
-        let target = match &placement {
+        let target = match placement {
             Placement::NearOldEdge(anchor, _)
             | Placement::NearNewEdge(anchor, _)
             | Placement::Center(anchor) => anchor,
@@ -283,21 +292,24 @@ impl Timeline {
             .as_ref()
             .and_then(|window| window.rows.iter().find(|row| target.matches(&row.message)))
         else {
-            return self.position_set(ticket, None);
+            return Some(self.position_set(ticket, None));
         };
-        operate(Locate {
-            anchor: row.widget_id.clone(),
-            placement,
-            viewport: None,
-            row: None,
-        })
-        .map(move |offset| Message::TimelinePosition(ticket, offset))
+        Some(
+            operate(Locate {
+                anchor: row.widget_id.clone(),
+                placement: placement.clone(),
+                viewport: None,
+                row: None,
+            })
+            .map(move |offset| Message::TimelinePosition(ticket, offset)),
+        )
     }
 
     pub(super) fn position_set(&mut self, ticket: u64, offset: Option<f32>) -> Task<Message> {
-        if self.ticket != ticket {
+        if self.ticket != ticket || !self.positioning {
             return Task::none();
         }
+        self.placement = None;
         self.positioning = false;
         self.position = offset;
         if let Some(y) = offset {
@@ -345,6 +357,54 @@ struct Locate {
     placement: Placement,
     viewport: Option<(Rectangle, Rectangle)>,
     row: Option<Rectangle>,
+}
+
+#[test]
+fn hidden_chat_remeasures_the_anchor_and_ignores_late_results_after_a_room_change() {
+    let message = RoomMessage {
+        author_id: "peer".into(),
+        id: "anchor".into(),
+        author: "Peer".into(),
+        text: "Archived message".into(),
+        media: None,
+        media_payload: None,
+        timestamp: 0,
+        edited: false,
+        channel: TextChannel::default(),
+        own: false,
+        deleted: false,
+        editable: false,
+        reply_to: None,
+        reactions: vec![],
+        attachments: vec![],
+    };
+    let mut timeline = Timeline {
+        placement: Some(Placement::Center((&message).into())),
+        loaded: Some(Loaded {
+            channel: message.channel,
+            rows: VecDeque::from([TimelineEntry::new(message, &jiff::tz::TimeZone::UTC, &[])]),
+            older: false,
+            newer: false,
+        }),
+        ..Timeline::default()
+    };
+    assert!(timeline.position_after_layout(false).is_none());
+    assert!(!timeline.window_visible_at_bottom());
+    assert!(timeline.position_after_layout(true).is_some());
+    let old = timeline.ticket;
+    assert!(timeline.position_after_layout(true).is_none());
+    assert!(timeline.position_after_layout(false).is_none());
+    let _ = timeline.position_set(old, Some(99.));
+    assert!(timeline.position_after_layout(true).is_some());
+    let restored = timeline.ticket;
+    let _ = timeline.position_set(old, Some(99.));
+    assert!(timeline.position.is_none());
+    let _ = timeline.position_set(restored, Some(42.));
+    assert_eq!(timeline.position, Some(42.));
+    assert!(timeline.position_after_layout(true).is_none());
+    timeline.clear();
+    let _ = timeline.position_set(restored, Some(42.));
+    assert!(timeline.position.is_none());
 }
 
 impl Operation<Option<f32>> for Locate {

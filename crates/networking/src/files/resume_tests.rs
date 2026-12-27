@@ -383,9 +383,23 @@ pub(crate) async fn explicit_cancellation_discards_a_preexisting_prefix_and_does
  {
     let fixture = Fixture::new(100);
     fixture.seed(&fixture.payload[..30]);
-    let progress = fixture.progress();
-    progress.cancel();
+    // Cancel in the session before the room actor even dequeues the request.
+    let request = super::DownloadRequest::from(fixture.attachment.clone());
+    let storage = LocalAttachments::new(fixture.root.clone());
+    assert!(!request.discard_cancelled(&storage).await);
+    assert_eq!(
+        std::fs::read(fixture.partial()).unwrap(),
+        fixture.payload[..30]
+    );
+    request.progress().cancel();
+    let progress = request.progress();
     progress.pause_download();
+    assert!(request.discard_cancelled(&storage).await);
+    assert!(progress.is_cancelled());
+    assert!(!fixture.partial().exists());
+
+    // The same early cancellation must win if the worker has already started.
+    fixture.seed(&fixture.payload[..30]);
     assert!(
         receive_download(
             fixture.response(Some(30), &fixture.payload[30..]),

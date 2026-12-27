@@ -1,4 +1,5 @@
 mod visibility;
+pub(super) use visibility::message_rows;
 
 use super::{
     MainWindow, Message, RoomTransition, Status, appearance, call_panel, channel_index, chat,
@@ -127,7 +128,11 @@ fn visible_window<Workspace: RoomWorkspace, Exporter>(
         return panel.map(Message::Settings);
     }
     let content = window_content(state, id);
-    let panel = if state.hovering_files == Some(id) {
+    let panel = if state.window == Some(id)
+        && state.close_request == Some(super::window_lifecycle::ExitRequest::AwaitingHistory)
+    {
+        Some(unsaved_history())
+    } else if state.hovering_files == Some(id) {
         let hint = if state.accepts_dropped_files(id) {
             crate::localization::tr!(drop_files_to_select_them_for_sending)
         } else {
@@ -146,6 +151,30 @@ fn visible_window<Workspace: RoomWorkspace, Exporter>(
         .live_video
         .overlay(content, panel, VideoOverlayPlacement::CenterModal);
     super::context_menu::with_window_pointer(content, menu_at_window_pointer)
+}
+
+fn unsaved_history() -> Element<'static, Message> {
+    use crate::localization::tr;
+    container(
+        column![
+            text(tr!(iced_history_pending_exit_title)).size(18),
+            text(tr!(iced_history_pending_exit_hint)).size(14),
+            row![
+                button(text(tr!(iced_history_stay)))
+                    .style(appearance::quiet)
+                    .on_press(Message::CancelExit),
+                button(text(tr!(iced_history_discard_exit)))
+                    .style(appearance::danger_button)
+                    .on_press(Message::ExitWithoutSaving),
+            ]
+            .spacing(10),
+        ]
+        .spacing(14),
+    )
+    .max_width(436)
+    .padding(20)
+    .style(appearance::dialog)
+    .into()
 }
 
 fn menu_at_window_pointer(mut message: Message, position: iced::Point) -> Message {

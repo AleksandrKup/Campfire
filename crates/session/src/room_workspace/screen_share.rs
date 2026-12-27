@@ -198,13 +198,10 @@ impl Controller {
                     Err(Error::NotConnected)
                 }
             }
-            Request::SetVolume {
-                peer,
-                volume,
-                muted,
-            } => {
+            Request::SetVolume { peer, volume, mute } => {
                 if let Some(stream) = sharing.monitors.get_mut(&peer) {
                     let volume = volume.min(200);
+                    let muted = mute.apply(stream.muted);
                     let previous = self.settings.stream_volumes.insert(
                         peer.clone(),
                         StreamVolume {

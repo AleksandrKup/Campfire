@@ -12,21 +12,33 @@ pub(super) fn channel<Event: Send + 'static>(
     shutdown: watch::Receiver<bool>,
     mut prepare: impl FnMut(&mut Event) -> Option<Event> + Send + 'static,
 ) -> (mpsc::Sender<Event>, Receiver<Event>) {
+    dispatch(move |mut event, ready| {
+        let follow_up = prepare(&mut event);
+        deliver(ready, &shutdown, event);
+        if let Some(event) = follow_up {
+            deliver(ready, &shutdown, event);
+        }
+    })
+}
+
+pub(super) fn dispatch<Event: Send + 'static>(
+    mut handle: impl FnMut(Event, &SyncSender<Event>) + Send + 'static,
+) -> (mpsc::Sender<Event>, Receiver<Event>) {
     let (sender, mut pending) = mpsc::channel(PENDING_EVENTS);
     let (ready, receiver) = sync_channel(READY_EVENTS);
     thread::spawn(move || {
-        while let Some(mut event) = pending.blocking_recv() {
-            let follow_up = prepare(&mut event);
-            deliver(&ready, &shutdown, event);
-            if let Some(event) = follow_up {
-                deliver(&ready, &shutdown, event);
-            }
+        while let Some(event) = pending.blocking_recv() {
+            handle(event, &ready);
         }
     });
     (sender, receiver)
 }
 
-fn deliver<Event>(ready: &SyncSender<Event>, shutdown: &watch::Receiver<bool>, mut event: Event) {
+pub(super) fn deliver<Event>(
+    ready: &SyncSender<Event>,
+    shutdown: &watch::Receiver<bool>,
+    mut event: Event,
+) {
     loop {
         match ready.try_send(event) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => return,

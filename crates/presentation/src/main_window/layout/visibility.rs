@@ -1,5 +1,4 @@
-//! Keep the widget tree while the OS hides this window. A fresh Element is
-//! built from the latest state on restore, with the original edit and scroll state.
+//! Keep widget state when the OS hides a window or the chat drops its oldest rows.
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
@@ -7,44 +6,92 @@ use iced::{
         widget::{Operation, Tree, tree},
     },
     mouse,
+    widget::{Column, Id},
 };
 
 pub(super) fn view<'a, Message: 'a>(
     hidden: bool,
     content: impl FnOnce() -> Element<'a, Message>,
 ) -> Element<'a, Message> {
-    Element::new(Window((!hidden).then(content)))
+    Element::new(Retained {
+        content: (!hidden).then(content),
+        keys: Vec::new(),
+    })
 }
 
-struct Window<'a, Message>(Option<Element<'a, Message>>);
-struct Visible(bool);
+pub(in crate::main_window) fn message_rows<'a, Message: 'a>(
+    column: Column<'a, Message>,
+    keys: Vec<Id>,
+) -> Element<'a, Message> {
+    Element::new(Retained {
+        content: Some(column.into()),
+        keys,
+    })
+}
 
-impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
+struct Retained<'a, Message> {
+    content: Option<Element<'a, Message>>,
+    keys: Vec<Id>,
+}
+
+struct State {
+    visible: bool,
+    keys: Vec<Id>,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Retained<'_, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Visible>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Visible(self.0.is_some()))
+        tree::State::new(State {
+            visible: self.content.is_some(),
+            keys: self.keys.clone(),
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
-        self.0.iter().map(Tree::new).collect()
+        self.content.iter().map(Tree::new).collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let visible = &mut tree.state.downcast_mut::<Visible>().0;
-        if let Some(content) = &self.0 {
-            *visible = true;
+        let state = tree.state.downcast_mut::<State>();
+        if let Some(content) = &self.content {
+            state.visible = true;
+            if state.keys != self.keys {
+                // Iced 0.14 keyed_column still zips equal-length lists by index.
+                // Keep the overlap of the two sliding windows, then let Column
+                // reconcile the surviving rows and build the new tail normally.
+                let old = &state.keys;
+                let start = self
+                    .keys
+                    .first()
+                    .and_then(|id| old.iter().position(|k| k == id))
+                    .unwrap_or(old.len());
+                let keep = old[start..]
+                    .iter()
+                    .zip(&self.keys)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let rows = &mut tree.children[0].children;
+                rows.drain(..start);
+                rows.truncate(keep);
+                state.keys.clone_from(&self.keys);
+            }
             tree.diff_children(std::slice::from_ref(content));
-        } else if std::mem::take(visible) {
+        } else if std::mem::take(&mut state.visible) {
             // Walk once on the transition, never on subsequent background events.
             crate::live_video::release_window_tiles(tree);
         }
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
+        self.content
+            .as_ref()
+            .map_or(Size::new(Length::Fill, Length::Fill), |child| {
+                child.as_widget().size()
+            })
     }
 
     fn layout(
@@ -53,7 +100,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        match &mut self.0 {
+        match &mut self.content {
             Some(child) => child
                 .as_widget_mut()
                 .layout(&mut tree.children[0], renderer, limits),
@@ -68,7 +115,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        if let Some(child) = &mut self.0 {
+        if let Some(child) = &mut self.content {
             child
                 .as_widget_mut()
                 .operate(&mut tree.children[0], layout, renderer, operation);
@@ -86,7 +133,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Some(child) = &mut self.0 {
+        if let Some(child) = &mut self.content {
             child.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
@@ -110,7 +157,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if let Some(child) = &self.0 {
+        if let Some(child) = &self.content {
             child.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -131,15 +178,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.0.as_ref().map_or(mouse::Interaction::None, |child| {
-            child.as_widget().mouse_interaction(
-                &tree.children[0],
-                layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        })
+        self.content
+            .as_ref()
+            .map_or(mouse::Interaction::None, |child| {
+                child.as_widget().mouse_interaction(
+                    &tree.children[0],
+                    layout,
+                    cursor,
+                    viewport,
+                    renderer,
+                )
+            })
     }
 
     fn overlay<'b>(
@@ -150,7 +199,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.0.as_mut()?.as_widget_mut().overlay(
+        self.content.as_mut()?.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
             renderer,
@@ -161,11 +210,42 @@ impl<Message> Widget<Message, Theme, Renderer> for Window<'_, Message> {
 }
 
 #[test]
+fn rolling_chat_keeps_the_same_rows_state_when_the_first_message_expires() {
+    use crate::main_window::MAX_VISIBLE_MESSAGES as LIMIT;
+    use iced::widget::{column, text_input};
+    type Input = text_input::State<<Renderer as iced::advanced::text::Renderer>::Paragraph>;
+
+    let ids: Vec<_> = (0..=LIMIT).map(|_| Id::unique()).collect();
+    let page = |start: usize| {
+        let rows: Column<'_, ()> =
+            column((0..LIMIT).map(|_| text_input("", "row").on_input(|_| ()).into()));
+        message_rows(rows, ids[start..start + LIMIT].to_vec())
+    };
+    let mut tree = Tree::new(page(0).as_widget());
+    let middle = LIMIT / 2;
+    for index in [0, middle] {
+        tree.children[0].children[index]
+            .state
+            .downcast_mut::<Input>()
+            .focus();
+    }
+    tree.diff(page(1).as_widget());
+    let rows = &tree.children[0].children;
+    assert_eq!(rows.len(), LIMIT);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.state.downcast_ref::<Input>().is_focused(),
+            index == middle - 1
+        );
+    }
+}
+
+#[test]
 fn hidden_windows_skip_content_and_restore_scroll_and_input_focus() {
     use iced::{
         Font,
         advanced::widget::operation::{Focusable, Scrollable, scrollable::AbsoluteOffset},
-        widget::{Id, column, scrollable, space, text_input},
+        widget::{column, scrollable, space, text_input},
     };
 
     #[derive(Default)]

@@ -114,6 +114,7 @@ pub struct Setup {
 }
 
 pub struct DesktopRoomWorkspace {
+    history: HistoryService,
     handoff: handoff::Requests,
     worker: Worker<Intent>,
     input_level:

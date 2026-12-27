@@ -10,7 +10,7 @@ use campfire_application::{
     room::RoomEvent,
     session::SessionId,
 };
-use campfire_networking::{identity::EndpointId, room::Command};
+use campfire_networking::{files::DownloadRequest, identity::EndpointId, room::Command};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -152,13 +152,18 @@ impl Session {
         };
         let ticket = SessionId::unique();
         let local = files.existing_download(&offer.file).is_some();
+        let mut progress = None;
         if !local
             && self
                 .connection
                 .commands()
-                .try_send_with(&mut || Command::Download {
-                    peer: offer.target.message.author_id.clone(),
-                    attachment: offer.file.clone(),
+                .try_send_with(&mut || {
+                    let request = DownloadRequest::from(offer.file.clone());
+                    progress = Some(request.progress());
+                    Command::Download {
+                        peer: offer.target.message.author_id.clone(),
+                        request,
+                    }
                 })
                 .is_err()
         {
@@ -177,7 +182,7 @@ impl Session {
             destination,
             ticket,
             target: offer.target.clone(),
-            progress: None,
+            progress,
             last_status: FileStatus::Queued,
             cancel_requested: false,
             automatic: Some(offer),

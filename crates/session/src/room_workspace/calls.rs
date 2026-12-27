@@ -128,6 +128,15 @@ impl Controller {
                 Ok(())
             }
             Request::End => {
+                // A monitor request can already be ahead of End in the worker
+                // queue while its first Incoming snapshot is still in flight.
+                // Tear it down here as part of the accepted End request.
+                if let Some(room) = self.room.as_ref().and_then(|session| session.room.as_ref()) {
+                    self.apply_screen_share(
+                        room.session_id,
+                        campfire_application::screen_share::Request::StopMonitoring,
+                    );
+                }
                 self.end_call();
                 return;
             }

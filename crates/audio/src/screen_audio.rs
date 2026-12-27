@@ -197,6 +197,7 @@ impl ScreenAudioInput {
 #[derive(Default)]
 pub(super) struct ScreenAudioBuffer {
     packets: BTreeMap<u64, Bytes>,
+    candidate: Option<ScreenAudioPacket>,
     next: Option<u64>,
     played_through: Option<u64>,
     last: Option<Bytes>,
@@ -210,12 +211,30 @@ pub(super) struct ScreenAudioBuffer {
 }
 
 impl ScreenAudioBuffer {
+    // CFA2 session IDs are random and datagrams can be reordered. After a
+    // rewatch the decoder has no history of the old session, so do not retire
+    // a live stream on the evidence of a single late packet (or its duplicate).
+    pub(super) fn confirm_switch(
+        &mut self,
+        packet: ScreenAudioPacket,
+    ) -> Option<(ScreenAudioPacket, ScreenAudioPacket)> {
+        if let Some(first) = self.candidate.take()
+            && first.session == packet.session
+            && first.sequence != packet.sequence
+        {
+            return Some((first, packet));
+        }
+        self.candidate = Some(packet);
+        None
+    }
+
     #[cfg(feature = "test-support")]
     pub(super) fn played_through(&self) -> Option<u64> {
         self.played_through
     }
 
     pub(super) fn insert(&mut self, packet: ScreenAudioPacket) {
+        self.candidate = None;
         let sequence = packet.sequence;
         if self.played_through.is_some_and(|played| sequence <= played) {
             self.statistics.late_or_repeated_packets =

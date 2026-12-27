@@ -43,6 +43,7 @@ impl DesktopRoomWorkspace {
         let worker_media = platform.media.clone();
         let ui = platform.ui;
         let copy = platform.copy;
+        let history_status = history.clone();
         let worker = Worker::start(move |requests, output, contact_output| {
             copy.select_language(&settings.interface_language);
             let retention = RetentionController::load(
@@ -126,6 +127,7 @@ impl DesktopRoomWorkspace {
             .run(requests);
         })?;
         Ok(Self {
+            history: history_status,
             handoff,
             input_level,
             focused_talk,
@@ -146,6 +148,10 @@ impl DesktopRoomWorkspace {
 }
 
 impl RoomWorkspace for DesktopRoomWorkspace {
+    fn history_write_state(&self) -> campfire_application::history::HistoryWriteState {
+        self.history.write_state()
+    }
+
     fn profile_fingerprints(&mut self, peer: Option<String>) -> Result<(), QueueUnavailable> {
         self.queue(Intent::ProfileFingerprints(peer))
     }

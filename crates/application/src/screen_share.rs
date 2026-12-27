@@ -80,6 +80,23 @@ pub struct AudioApplicationId {
     pub index: usize,
 }
 
+/// Applied in request order by the owner of the monitored stream. The UI can
+/// issue another click or save a slider edit before receiving a new snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MuteChange {
+    Keep,
+    Toggle,
+}
+
+impl MuteChange {
+    pub fn apply(self, muted: bool) -> bool {
+        match self {
+            Self::Keep => muted,
+            Self::Toggle => !muted,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Request {
     Start(StartRequest),
@@ -96,7 +113,7 @@ pub enum Request {
     SetVolume {
         peer: String,
         volume: u16,
-        muted: bool,
+        mute: MuteChange,
     },
 }
 

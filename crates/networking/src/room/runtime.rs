@@ -210,6 +210,7 @@ pub(super) async fn run_room_service(
         shared_endpoint,
         identity_store,
         history,
+        edits_full,
         #[cfg(feature = "test-support")]
         fixture_listen_only,
         private_call_members,
@@ -217,6 +218,7 @@ pub(super) async fn run_room_service(
         mut shutdown,
         mut contact_address,
         events,
+        chat_events,
         audio,
         audio_events,
         voice_route,
@@ -329,6 +331,12 @@ pub(super) async fn run_room_service(
         MAX_PENDING_INCOMING_ROOM_CONNECTIONS,
     ));
     let mut peers = ConnectedPeers::new();
+    let intake = super::connections::ChatIntake {
+        destination: chat_events.clone(),
+        history: history.clone(),
+        edits_full,
+    };
+    let mut chat_senders = BTreeMap::<String, mpsc::Sender<RoomMessage>>::new();
     let mut creator_roster_pending = false;
     let mut last_sent_roster: Option<Vec<iroh::EndpointAddr>> = None;
     #[cfg(feature = "test-support")]
@@ -603,14 +611,14 @@ pub(super) async fn run_room_service(
                         reply_to: reply_to.filter(|reference| reference.is_valid()),
                     };
                     recent_messages.remember(&message, peers.keys());
-                    for (_, _, sender) in peers.values() {
+                    for sender in chat_senders.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
                             let _ = events.send(Event::Status(
                                 Notice::QueueFull(Delivery::Message),
                             )).await;
                         }
                     }
-                    let _ = events.send(Event::Message(message)).await;
+                    let _ = chat_events.send(Event::Message(message)).await;
                 }
                 Some(Command::ChangeMessage(change)) => {
                     if change.validate().is_err() {
@@ -621,24 +629,24 @@ pub(super) async fn run_room_service(
                     if matches!(change.operation, crate::chat::revisions::MessageOperation::Delete) {
                         file_transfers.revoke_message(&change.message_id);
                     }
-                    for (_, _, sender) in peers.values() {
+                    for sender in chat_senders.values() {
                         if sender.try_send(RoomMessage::ChangeMessage(change.clone())).is_err() {
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Revision))).await;
                         }
                     }
-                    let _ = events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
+                    let _ = chat_events.send(Event::MessageChanged { author: own_id.clone(), change }).await;
                 }
                 Some(Command::Reaction(change)) => {
                     if !change.is_valid(crate::chat::reactions::valid_reaction_author) {
                         let _ = events.send(Event::Status(Notice::InvalidReaction)).await;
                         continue;
                     }
-                    for (_, _, sender) in peers.values() {
+                    for sender in chat_senders.values() {
                         if sender.try_send(RoomMessage::Reaction(change.clone())).is_err() {
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Reaction))).await;
                         }
                     }
-                    let _ = events.send(Event::Reaction { actor: own_id.clone(), change }).await;
+                    let _ = chat_events.send(Event::Reaction { actor: own_id.clone(), change }).await;
                 }
                 Some(Command::OfferFiles { paths, clipboard_images, channel, text }) => {
                     file_transfers.prepare(paths, clipboard_images, channel, text, &internal, &events).await;
@@ -767,8 +775,8 @@ pub(super) async fn run_room_service(
                         let _ = sender.try_send(RoomMessage::CallSignal(signal));
                     }
                 }
-                Some(Command::Download { peer, attachment }) => {
-                    file_transfers.download(&peer, attachment, &peers, &events).await;
+                Some(Command::Download { peer, request }) => {
+                    file_transfers.download(&peer, request, &peers, &events).await;
                 }
                 Some(Command::VerifyFile(attachment)) => {
                     file_transfers.verify(attachment, &internal);
@@ -908,7 +916,7 @@ pub(super) async fn run_room_service(
             }
             Some(event) = incoming.recv() => match event {
                 event if !event_uses_active_connection(&event, &peers) => continue,
-                InternalRoomEvent::Received(ref id, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
+                InternalRoomEvent::Received(ref id, _, _) | InternalRoomEvent::Chat(ref id, _, _, _) if peers.get(id).is_some_and(|(member, _, _)| admission.access.is_revoked(member.address.id)) => continue,
                 InternalRoomEvent::InvitationUpdated => {
                     invite = admission.invitation();
                     directory.observe_invitation(&invite);
@@ -993,7 +1001,7 @@ pub(super) async fn run_room_service(
                     let Some(peers::CheckedEntry { first_automatic_entry }) = entry else {
                         continue;
                     };
-                    let (sender, accepted) = match step {
+                    let (sender, chat_sender, accepted) = match step {
                         LinkStep::Bootstrap(reply) => {
                             let mut roster = super::connections::connected_roster(&own, &peers);
                             roster.retain(|entry| entry.address.id != link.member.address.id);
@@ -1004,13 +1012,13 @@ pub(super) async fn run_room_service(
                             }
                             continue;
                         }
-                        LinkStep::Confirmed { sender, accepted } => (sender, accepted),
+                        LinkStep::Confirmed { sender, chat_sender, accepted } => (sender, chat_sender, accepted),
                     };
                     let Candidate { authorization, mut member, connection, .. } = *link;
                     member.presence.set_voice_route(member.presence.voice_route());
                     member.presence.normalize_stream_viewers(member.address.id);
                     // Start reading control messages only for the connection kept in the roster.
-                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted, history.clone()) {
+                    if !acknowledge_candidate(&connection, peers.get(&id).map(|(_, current, _)| current), accepted, intake.clone()) {
                         continue;
                     }
                     if first_automatic_entry
@@ -1097,7 +1105,8 @@ pub(super) async fn run_room_service(
                         }
                     }
                     directory.remember_connection(&member.address, &connection);
-                    recent_messages.replay(&id, &sender);
+                    recent_messages.replay(&id, &chat_sender);
+                    chat_senders.insert(id.clone(), chat_sender);
                     #[cfg(feature = "test-support")]
                     if let Some(route) = voice_trace {
                         if let Some((_, previous, _)) = peers.get(&id) {
@@ -1142,13 +1151,13 @@ pub(super) async fn run_room_service(
                 InternalRoomEvent::PreparedFiles { batch, channel, text } => {
                     let message = file_transfers.publish(batch, channel, text, &own, &own_id).await;
                     recent_messages.remember(&message, peers.keys());
-                    for (_, _, sender) in peers.values() {
+                    for sender in chat_senders.values() {
                         if sender.try_send(RoomMessage::Text(message.clone())).is_err() {
                             let _ = events.send(Event::Status(Notice::QueueFull(Delivery::Files))).await;
                         }
                     }
-                    let _ = events.send(Event::Message(message)).await;
-                    let _ = events.send(Event::FileOfferFinished { success: true }).await;
+                    let _ = chat_events.send(Event::Message(message)).await;
+                    let _ = chat_events.send(Event::FileOfferFinished { success: true }).await;
                 }
                 InternalRoomEvent::VerifiedFile { id, result } => {
                     file_transfers.finish_verification(&id);
@@ -1237,6 +1246,7 @@ pub(super) async fn run_room_service(
                     pending_watch_updates.remove(&id);
                     presence_delivery.pending.remove(&id);
                     screen_egress.remove(&id);
+                    chat_senders.remove(&id);
                     if peers.remove(&id).is_some() {
                         last_sent_roster = None;
                         #[cfg(feature = "test-support")]
@@ -1295,6 +1305,11 @@ pub(super) async fn run_room_service(
                         Notice::CreatorUnavailable
                     } else { notice };
                     let _ = events.send(Event::Status(status)).await;
+                }
+                InternalRoomEvent::Chat(id, _, message, permit) => {
+                    if let Some(event) = peer_messages::chat_event(id, message, &peers) {
+                        permit.send(event);
+                    }
                 }
                 InternalRoomEvent::Received(id, _, message) => {
                     peer_messages::receive(id, message, &own, &mut peers, own_avatar.as_ref(), &events).await;
@@ -1394,7 +1409,7 @@ pub(super) async fn run_room_service(
         mapping.request_stop();
     }
     connecting.cancel_all();
-    file_transfers.stop().await;
+    file_transfers.stop(&mut commands).await;
     if let Err(error) = directory.flush() {
         eprintln!("room discovery cache: {error}");
     }
