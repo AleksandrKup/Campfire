@@ -713,6 +713,77 @@ pub(crate) fn a_resumed_creator_recovers_a_returning_member_without_changing_its
     run_guest_recovery(false, RecoveryObservation::Membership).unwrap();
 }
 
+fn legacy_controls_at_chat_limit(
+    runtime: &tokio::runtime::Runtime,
+    host: &RoomHandle,
+    guest: iroh::EndpointId,
+    send: &mut iroh::endpoint::SendStream,
+    template: &crate::chat::ChatMessage,
+) -> anyhow::Result<()> {
+    use super::{Presence, RoomMessage, protocol::write_wire};
+    use std::sync::atomic::Ordering;
+
+    // Pausing edits holds real writer permits. Fill the 128-slot archive up to
+    // its eight reserved local slots, then stall one delivery and queue eight.
+    const ARCHIVE_RECORDS: usize = 128 - 8;
+    const BEFORE_CONTROL: usize = ARCHIVE_RECORDS + 1 + 8;
+    // Consume the local echo before counting the incoming records.
+    event_matching(
+        host,
+        |event| matches!(event, Event::Message(local) if local.id == template.id),
+    );
+    let accepted = host.chat_backlog.accepted_count();
+    host.edits_full.store(true, Ordering::Release);
+    let record = |index: usize| {
+        let mut message = template.clone();
+        message.id = super::random_id();
+        message.text = format!("legacy {index}");
+        RoomMessage::Text(message)
+    };
+    let write_burst = async {
+        for index in 0..BEFORE_CONTROL {
+            write_wire(send, &record(index)).await?;
+        }
+        for muted in [true, false] {
+            write_wire(
+                send,
+                &RoomMessage::Presence(Presence {
+                    muted,
+                    ..Default::default()
+                }),
+            )
+            .await?;
+        }
+        // A further record uses the read slot. It must survive the pause.
+        write_wire(send, &record(BEFORE_CONTROL)).await
+    };
+    runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), write_burst).await })??;
+    for muted in [true, false] {
+        event_matching(host, |event| {
+            assert!(!matches!(event, Event::Message(_)));
+            matches!(event, Event::Members(members) if members.iter().any(|member|
+                member.address.id == guest && member.presence.muted == muted))
+        });
+    }
+    assert_eq!(
+        host.chat_backlog.accepted_count(),
+        accepted + ARCHIVE_RECORDS
+    );
+    host.edits_full.store(false, Ordering::Release);
+    let author = guest.to_string();
+    for index in 0..=BEFORE_CONTROL {
+        let Event::Message(message) =
+            event_matching(host, |event| matches!(event, Event::Message(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(message.author, author);
+        assert_eq!(message.text, format!("legacy {index}"));
+    }
+    Ok(())
+}
+
 fn legacy_chat_roundtrip(
     runtime: &tokio::runtime::Runtime,
     host: &RoomHandle,
@@ -743,6 +814,9 @@ fn legacy_chat_roundtrip(
         .await?
     })?;
     ensure!(message.text == "old wire");
+    if close.is_none() {
+        legacy_controls_at_chat_limit(runtime, host, guest, send, &message)?;
+    }
     host.edits_full.store(true, Ordering::Release);
     runtime.block_on(async {
         write_wire(send, &RoomMessage::Text(message.clone())).await?;

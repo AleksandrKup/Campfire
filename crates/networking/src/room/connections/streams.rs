@@ -206,6 +206,7 @@ impl Inbox<'_> {
                 slot.send(message);
             } else {
                 ensure!(legacy, "unexpected room stream");
+                drop(slot);
                 self.forward(message).await?;
             }
         }
@@ -242,14 +243,16 @@ impl Inbox<'_> {
         finish_writes: watch::Receiver<super::FinalRevisions>,
     ) -> Result<()> {
         self.forward(roster).await?;
-        // Legacy peers multiplex control with chat. Only those links need
-        // extra read-ahead to keep calls responsive during a slow write.
-        let capacity = if chat.is_some() {
-            1
-        } else {
+        // Both readers reserve one slot before decoding. On a shared stream,
+        // keep it available even with eight queued chats and one in delivery.
+        // Controls reuse it until the next chat fills it and pauses the reader.
+        // That last record then belongs to the same ordered drain as the rest.
+        let read_ahead = if chat.is_none() {
             LEGACY_CHAT_RESERVE
+        } else {
+            0
         };
-        let (pending, mut backlog) = mpsc::channel(capacity);
+        let (pending, mut backlog) = mpsc::channel(read_ahead + 1);
         let delivery = async {
             while let Some(message) = backlog.recv().await {
                 self.forward(message).await?;
