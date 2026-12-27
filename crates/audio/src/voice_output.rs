@@ -85,6 +85,20 @@ impl Default for VoiceHistory {
 }
 
 impl VoiceHistory {
+    // A native-rate block needs no convolution, but keep its tail so that
+    // switching to a different output device preserves the filter history.
+    pub(super) fn push_tail(&mut self, samples: &[[f32; 2]]) {
+        for sample in &samples[samples.len().saturating_sub(MAX_TAPS)..] {
+            self.push(sample[0]);
+        }
+    }
+
+    pub(super) fn push_silence(&mut self, frames: usize) {
+        for _ in 0..frames.min(self.active_taps) {
+            self.push(0.0);
+        }
+    }
+
     pub(super) fn push(&mut self, sample: f32) {
         if sample != 0.0 {
             self.active_taps = MAX_TAPS;

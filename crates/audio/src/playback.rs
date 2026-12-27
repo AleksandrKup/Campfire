@@ -94,6 +94,106 @@ impl PlaybackChannel {
         }
     }
 
+    // Process a whole slice from one source before advancing to the next.
+    // The sample order per output frame stays identical to the mixer order.
+    fn mix_into(&mut self, mixed: &mut [[f32; 2]], rate: &VoiceOutputRate, now: Instant) {
+        if self.rate == rate.hertz && self.phase == 0.0 {
+            self.mix_native(mixed, now);
+            return;
+        }
+        let step = f64::from(self.rate) / f64::from(rate.hertz);
+        let mut waiting = false;
+        for frame in mixed {
+            self.phase += step;
+            while self.phase >= 1.0 {
+                self.phase -= 1.0;
+                if self.samples.is_empty() && !waiting {
+                    self.refill(now);
+                    // The inbox and timestamp are fixed for this callback. Screen
+                    // audio, on the other hand, counts individual preroll samples.
+                    waiting = self.samples.is_empty() && self.screen_playback.is_none();
+                }
+                self.current = self.samples.pop_front().unwrap_or([0.0; 2]);
+                if let Some(playback) = &mut self.voice_playback {
+                    playback.history.push(self.current[0]);
+                }
+            }
+            let current = match &self.voice_playback {
+                Some(playback) => [rate.sample(&playback.history, self.current[0], self.phase); 2],
+                None => self.current,
+            };
+            frame[0] += current[0] * self.gain;
+            frame[1] += current[1] * self.gain;
+        }
+    }
+
+    fn mix_native(&mut self, mut mixed: &mut [[f32; 2]], now: Instant) {
+        while !mixed.is_empty() {
+            if self.samples.is_empty() {
+                self.refill(now);
+            }
+            if self.samples.is_empty() {
+                self.current = [0.0; 2];
+                if self.screen_playback.is_some() {
+                    mixed = &mut mixed[1..];
+                    continue;
+                }
+                if let Some(playback) = &mut self.voice_playback {
+                    playback.history.push_silence(mixed.len());
+                }
+                return;
+            }
+            let samples = self.samples.as_slices().0;
+            let count = samples.len().min(mixed.len());
+            let samples = &samples[..count];
+            self.current = samples[count - 1];
+            if let Some(playback) = &mut self.voice_playback {
+                playback.history.push_tail(samples);
+            }
+            let (block, tail) = mixed.split_at_mut(count);
+            for (frame, sample) in block.iter_mut().zip(samples) {
+                frame[0] += sample[0] * self.gain;
+                frame[1] += sample[1] * self.gain;
+            }
+            self.samples.drain(..count);
+            mixed = tail;
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        if let Some(playback) = &mut self.voice_playback
+            && let Some(frame) = playback.buffer.pop_packet(now)
+        {
+            #[cfg(feature = "test-support")]
+            if let Some(session) = self.session {
+                crate::trace_voice(
+                    voice_codec::VoiceHeader {
+                        session,
+                        sequence: frame.sequence,
+                    },
+                    if frame.payload.is_some() {
+                        "played"
+                    } else {
+                        "concealed"
+                    },
+                );
+            }
+            let mut samples = playback
+                .decoder
+                .decode(frame.sequence, frame.payload.as_deref());
+            let length = playback
+                .buffer
+                .shorten_decoded(&mut samples, frame.payload.is_some());
+            self.samples
+                .extend(samples[..length].iter().map(|&value| [value; 2]));
+        }
+        if self.samples.is_empty()
+            && let Some(screen) = &mut self.screen_playback
+        {
+            screen.buffer.fill(&mut self.samples);
+        }
+    }
+
     pub(super) fn accepts_session(&mut self, session: u64) -> bool {
         if self.session == Some(session) {
             return true;
@@ -136,13 +236,69 @@ pub(super) enum PlaybackChange {
     RemovePeer(String),
     ResetVoice,
     RetainVoice(HashSet<String>),
-    Notification(String, Vec<[f32; 2]>, u16),
-    NotificationSettings(campfire_application::notifications::Sounds),
+    Notification(&'static str, Vec<[f32; 2]>, u16),
+    StopNotification(&'static str),
+    NotificationVolume(u16),
 }
 
 impl MixerControl {
     pub(super) fn push(&self, change: PlaybackChange) {
-        self.commands.lock().unwrap().push_back(change);
+        let mut pending = self
+            .commands
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Self::enqueue(&mut pending, change);
+    }
+
+    fn enqueue(pending: &mut VecDeque<PlaybackChange>, change: PlaybackChange) {
+        use PlaybackChange::*;
+        // Output can be temporarily unavailable. Keep only the last clip per
+        // sound and the latest slider value. A mute transition must still flush
+        // the old samples even if the user unmutes before the next callback.
+        match &change {
+            Notification(name, ..) | StopNotification(name) => pending.retain(|old| {
+                !matches!(old, Notification(previous, ..) | StopNotification(previous) if name == previous)
+            }),
+            NotificationVolume(_) => pending.retain(|old| !matches!(old, NotificationVolume(_))),
+            VoiceGain(peer, gain) => pending.retain(|old| {
+                !matches!(old, VoiceGain(other, previous) if peer == other && (*gain == 0 || *previous != 0))
+            }),
+            ScreenGain(peer, gain) => pending.retain(|old| {
+                !matches!(old, ScreenGain(other, previous) if peer == other && (*gain == 0.0 || *previous != 0.0))
+            }),
+            UnwatchScreen(peer) | RemovePeer(peer) => pending.retain(|old| {
+                !matches!(old, WatchScreen(other, ..) | ScreenGain(other, _) | UnwatchScreen(other) if peer == other)
+                    && !(matches!(change, RemovePeer(_)) && matches!(old, VoiceGain(other, _) | RemovePeer(other) if peer == other))
+            }),
+            ResetVoice => pending.retain(|old| !matches!(old, ResetVoice)),
+            RetainVoice(peers) => {
+                // Voice channels are inserted from the inbox only after this
+                // batch has run. Multiple filters therefore compose by intersection.
+                if let Some(RetainVoice(previous)) = pending.iter_mut().find(|old| matches!(old, RetainVoice(_))) {
+                    previous.retain(|peer| peers.contains(peer));
+                    return;
+                }
+            }
+            WatchScreen(..) => {}
+        }
+        pending.push_back(change);
+    }
+
+    fn configure_notifications(&self, preferences: campfire_application::notifications::Sounds) {
+        let mut pending = self
+            .commands
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !preferences.ringtone || preferences.volume_percent == 0 {
+            Self::enqueue(&mut pending, PlaybackChange::StopNotification("__ring"));
+        }
+        if !preferences.participant_activity || preferences.volume_percent == 0 {
+            Self::enqueue(&mut pending, PlaybackChange::StopNotification("__activity"));
+        }
+        Self::enqueue(
+            &mut pending,
+            PlaybackChange::NotificationVolume(preferences.volume_percent),
+        );
     }
 
     fn apply(&self, channels: &mut HashMap<String, PlaybackChannel>) {
@@ -187,7 +343,7 @@ impl MixerControl {
                 PlaybackChange::RetainVoice(peers) => retain_voice_channels(channels, &peers),
                 PlaybackChange::Notification(name, samples, percent) => {
                     channels.insert(
-                        name,
+                        name.into(),
                         PlaybackChannel {
                             samples: samples.into(),
                             gain: f32::from(percent.min(100)) / 100.0,
@@ -196,14 +352,10 @@ impl MixerControl {
                         },
                     );
                 }
-                PlaybackChange::NotificationSettings(preferences) => {
-                    let percent = preferences.volume_percent;
-                    if !preferences.ringtone {
-                        channels.remove("__ring");
-                    }
-                    if !preferences.participant_activity {
-                        channels.remove("__activity");
-                    }
+                PlaybackChange::StopNotification(name) => {
+                    channels.remove(name);
+                }
+                PlaybackChange::NotificationVolume(percent) => {
                     set_notification_gains(channels, percent)
                 }
             }
@@ -261,7 +413,9 @@ pub(super) fn set_notification_gains(
 ) {
     let gain = f32::from(volume_percent.min(100)) / 100.0;
     for key in ["__ring", "__activity"] {
-        channels.entry(key.into()).or_default().set_gain(gain);
+        if let Some(channel) = channels.get_mut(key) {
+            channel.set_gain(gain);
+        }
     }
 }
 pub(super) struct OutputMixer {
@@ -285,7 +439,7 @@ impl OutputMixer {
         playback_delay_ms: i32,
         convert: impl Fn(f32) -> T,
     ) {
-        if !self.enabled.load(Ordering::Relaxed) {
+        if self.channels == 0 || !self.enabled.load(Ordering::Relaxed) {
             self.limiter.reset();
             data.fill(convert(0.0));
             return;
@@ -310,83 +464,38 @@ impl OutputMixer {
         for channel in voices.values_mut() {
             channel.drain_screen_audio(&mut self.pending_screen_batch, deafened);
         }
-        let now = std::time::Instant::now();
-        for frame in data.chunks_exact_mut(self.channels) {
-            let mut mixed = [0.0f32; 2];
-            for voice in voices.values_mut() {
-                voice.phase += f64::from(voice.rate) / f64::from(self.output_rate.hertz);
-                while voice.phase >= 1.0 {
-                    voice.phase -= 1.0;
-                    if voice.samples.is_empty()
-                        && let Some(playback) = &mut voice.voice_playback
-                        && let Some(frame) = playback.buffer.pop_packet(now)
-                    {
-                        #[cfg(feature = "test-support")]
-                        if let Some(session) = voice.session {
-                            crate::trace_voice(
-                                voice_codec::VoiceHeader {
-                                    session,
-                                    sequence: frame.sequence,
-                                },
-                                if frame.payload.is_some() {
-                                    "played"
-                                } else {
-                                    "concealed"
-                                },
-                            );
-                        }
-                        let mut samples = playback
-                            .decoder
-                            .decode(frame.sequence, frame.payload.as_deref());
-                        let length = playback
-                            .buffer
-                            .shorten_decoded(&mut samples, frame.payload.is_some());
-                        voice
-                            .samples
-                            .extend(samples[..length].iter().map(|&value| [value; 2]));
-                    }
-                    if voice.samples.is_empty()
-                        && let Some(screen) = &mut voice.screen_playback
-                    {
-                        screen.buffer.fill(&mut voice.samples);
-                    }
-                    voice.current = voice.samples.pop_front().unwrap_or([0.0; 2]);
-                    if let Some(playback) = &mut voice.voice_playback {
-                        playback.history.push(voice.current[0]);
+        let now = Instant::now();
+        // Keep scratch space bounded even for drivers with very large callbacks.
+        const MIX_FRAMES: usize = 480;
+        for data in data.chunks_mut(MIX_FRAMES * self.channels) {
+            let mut block = [[0.0f32; 2]; MIX_FRAMES];
+            let output = &mut block[..data.len() / self.channels];
+            for channel in voices.values_mut() {
+                channel.mix_into(output, &self.output_rate, now);
+            }
+            let mut frames = data.chunks_exact_mut(self.channels);
+            for (frame, &mixed) in frames.by_ref().zip(output.iter()) {
+                let mixed = if deafened { [0.0; 2] } else { mixed };
+                let mixed = self.limiter.stereo(mixed);
+                let reference_sample;
+                if self.channels == 1 {
+                    reference_sample = ((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0);
+                    frame[0] = convert(reference_sample);
+                } else {
+                    let left = mixed[0].clamp(-1.0, 1.0);
+                    let right = mixed[1].clamp(-1.0, 1.0);
+                    frame[0] = convert(left);
+                    frame[1] = convert(right);
+                    reference_sample = (left + right) * 0.5;
+                    for sample in frame.iter_mut().skip(2) {
+                        *sample = convert(0.0);
                     }
                 }
-                let current = match &voice.voice_playback {
-                    Some(playback) => {
-                        [self.output_rate
-                            .sample(&playback.history, voice.current[0], voice.phase);
-                            2]
-                    }
-                    None => voice.current,
-                };
-                mixed[0] += current[0] * voice.gain;
-                mixed[1] += current[1] * voice.gain;
-            }
-            if deafened {
-                mixed = [0.0; 2];
-            }
-            let mixed = self.limiter.stereo(mixed);
-            let reference_sample;
-            if self.channels == 1 {
-                reference_sample = ((mixed[0] + mixed[1]) * 0.5).clamp(-1.0, 1.0);
-                frame[0] = convert(reference_sample);
-            } else {
-                let left = mixed[0].clamp(-1.0, 1.0);
-                let right = mixed[1].clamp(-1.0, 1.0);
-                frame[0] = convert(left);
-                frame[1] = convert(right);
-                reference_sample = (left + right) * 0.5;
-                for sample in frame.iter_mut().skip(2) {
-                    *sample = convert(0.0);
+                if let Some(reference) = &mut echo_render {
+                    reference.push(reference_sample, playback_delay_ms);
                 }
             }
-            if let Some(reference) = &mut echo_render {
-                reference.push(reference_sample, playback_delay_ms);
-            }
+            frames.into_remainder().fill(convert(0.0));
         }
         self.control.publish_statistics(&voices, now);
         for channel in voices.values() {
@@ -469,9 +578,8 @@ impl Audio {
     }
 
     pub fn stop_ringtone(&self) {
-        if let Ok(mut mixer) = self.mixer.lock() {
-            mixer.remove("__ring");
-        }
+        self.playback_control
+            .push(PlaybackChange::StopNotification("__ring"));
     }
     pub fn participant_sound(&self, kind: ActivitySound, volume_percent: u16) {
         self.play_notification("__activity", sounds::activity_samples(kind), volume_percent);
@@ -489,13 +597,19 @@ impl Audio {
         }
     }
 
-    fn play_notification(&self, channel: &str, samples: Vec<[f32; 2]>, volume_percent: u16) {
+    fn play_notification(
+        &self,
+        channel: &'static str,
+        samples: Vec<[f32; 2]>,
+        volume_percent: u16,
+    ) {
         if volume_percent == 0 {
-            self.remove_peer(channel);
+            self.playback_control
+                .push(PlaybackChange::StopNotification(channel));
             return;
         }
         self.playback_control.push(PlaybackChange::Notification(
-            channel.into(),
+            channel,
             samples,
             volume_percent,
         ));
@@ -504,7 +618,9 @@ impl Audio {
         &self,
         preferences: campfire_application::notifications::Sounds,
     ) {
-        self.playback_control
-            .push(PlaybackChange::NotificationSettings(preferences));
+        self.playback_control.configure_notifications(preferences);
     }
 }
+
+#[cfg(test)]
+mod tests;
