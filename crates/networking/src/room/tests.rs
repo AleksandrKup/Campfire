@@ -325,8 +325,8 @@ pub(crate) fn outgoing_media_continues_while_chat_history_write_and_room_events_
         audio[4..12].copy_from_slice(&1_u64.to_be_bytes());
         audio[12..20].copy_from_slice(&sequence.to_be_bytes());
         let audio = Bytes::from(audio);
-        host.screen.blocking_send(frame.clone()).unwrap();
-        host.system_audio.blocking_send(audio.clone()).unwrap();
+        host.screen.blocking_send(frame.clone().into()).unwrap();
+        host.send_screen_audio(audio.clone()).unwrap();
         let (publisher, received) = guest
             .screen_events
             .recv_timeout(Duration::from_millis(500))

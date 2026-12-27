@@ -30,51 +30,91 @@ fn selected_path_stats(connection: &Connection) -> Option<(PathId, PathStats)> {
 }
 
 /// Send each GOP over one ordered QUIC stream and resume at an IDR after lag.
-pub fn send_stream(
+/// An encoded packet and the lifetime of the local source that produced it.
+/// Only bytes cross the network. The flag is shared by the capture queue
+/// and the per-subscriber queues while a source is being replaced.
+#[derive(Clone, Debug)]
+pub struct CapturedVideo {
+    pub bytes: Bytes,
+    stopped: tokio::sync::watch::Receiver<bool>,
+}
+
+impl CapturedVideo {
+    pub fn new(bytes: Bytes, stopped: tokio::sync::watch::Receiver<bool>) -> Self {
+        Self { bytes, stopped }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        !*self.stopped.borrow()
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl From<Bytes> for CapturedVideo {
+    fn from(bytes: Bytes) -> Self {
+        Self::new(bytes, tokio::sync::watch::channel(false).1)
+    }
+}
+
+pub fn send_stream<Packet>(
     connection: Connection,
-    mut packets: broadcast::Receiver<Bytes>,
+    mut packets: broadcast::Receiver<Packet>,
     pressure: Arc<VideoSendPressure>,
-) {
+) -> tokio::task::AbortHandle
+where
+    Packet: Clone + Into<CapturedVideo> + Send + 'static,
+{
     tokio::spawn(async move {
-        let mut stream: Option<SendStream> = None;
+        let mut active = VideoGroup(None);
         let mut delay = VideoPathDelay::default();
         let mut loss = VideoPathLoss::default();
         let mut selected_path = None;
         loop {
-            let bytes = tokio::select! {
+            let frame = tokio::select! {
                 _ = connection.closed() => break,
                 packet = packets.recv() => match packet {
-                    Ok(bytes) => bytes,
+                    Ok(frame) => frame.into(),
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         pressure.record();
-                        reset_video_stream(&mut stream);
+                        pressure.request_keyframe(Instant::now());
+                        active.reset();
                         continue;
                     }
                     Err(_) => break,
                 },
             };
-            let Ok(packet) = EncodedVideoPacket::parse(bytes.clone()) else {
-                reset_video_stream(&mut stream);
+            if !frame.active() {
+                active.reset();
+                continue;
+            }
+            let bytes = &frame.bytes;
+            let Ok(packet) = EncodedVideoPacket::parse(frame.bytes.clone()) else {
+                active.reset();
                 continue;
             };
             if packet.keyframe {
-                if let Some(mut old) = stream.take() {
+                if let Some(mut old) = active.0.take() {
                     let _ = old.finish();
                 }
-                stream = match tokio::time::timeout(VIDEO_SEND_TIMEOUT, connection.open_uni()).await
-                {
-                    Ok(Ok(stream)) => Some(stream),
-                    Ok(Err(_)) => break,
-                    Err(_) => {
-                        pressure.record();
-                        continue;
-                    }
-                };
-                if let Some(send_stream) = &stream {
+                active.0 =
+                    match tokio::time::timeout(VIDEO_SEND_TIMEOUT, connection.open_uni()).await {
+                        Ok(Ok(stream)) => Some(stream),
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            pressure.record();
+                            pressure.request_keyframe(Instant::now());
+                            continue;
+                        }
+                    };
+                if let Some(send_stream) = &active.0 {
                     let _ = send_stream.set_priority(5);
                 }
             }
-            let Some(send_stream) = &mut stream else {
+            if packet.keyframe && !frame.active() {
+                active.reset();
+                continue;
+            }
+            let Some(send_stream) = &mut active.0 else {
                 continue;
             };
             let now = Instant::now();
@@ -97,7 +137,7 @@ pub fn send_stream(
             }
             let result = tokio::time::timeout(VIDEO_SEND_TIMEOUT, async {
                 send_stream.write_u32(bytes.len() as u32).await?;
-                send_stream.write_all(&bytes).await?;
+                send_stream.write_all(bytes).await?;
                 Ok::<(), anyhow::Error>(())
             })
             .await;
@@ -105,16 +145,28 @@ pub fn send_stream(
                 pressure.record();
             }
             if !matches!(result, Ok(Ok(()))) {
-                reset_video_stream(&mut stream);
+                active.reset();
+                pressure.request_keyframe(Instant::now());
             }
         }
-        reset_video_stream(&mut stream);
-    });
+    })
+    .abort_handle()
 }
 
-fn reset_video_stream(stream: &mut Option<SendStream>) {
-    if let Some(mut send_stream) = stream.take() {
-        let _ = send_stream.reset(2u32.into());
+// Aborting a viewer's task must discard a partially written group too.
+struct VideoGroup(Option<SendStream>);
+
+impl VideoGroup {
+    fn reset(&mut self) {
+        if let Some(mut stream) = self.0.take() {
+            let _ = stream.reset(2u32.into());
+        }
+    }
+}
+
+impl Drop for VideoGroup {
+    fn drop(&mut self) {
+        self.reset();
     }
 }
 

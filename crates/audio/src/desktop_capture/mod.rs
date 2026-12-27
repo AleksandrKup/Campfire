@@ -55,6 +55,36 @@ pub fn prepare_source(
     resolve_source(selection, video, window)?.prepare()
 }
 
+/// Local queue metadata. The receiver still sees the original CFA2 datagram.
+#[derive(Debug)]
+pub struct CapturedAudio {
+    audience: u64,
+    stopped: Arc<AtomicBool>,
+    bytes: Bytes,
+}
+
+impl CapturedAudio {
+    pub fn into_current(self, audience: Option<u64>) -> Option<Bytes> {
+        (audience == Some(self.audience) && !self.stopped.load(Ordering::Acquire))
+            .then_some(self.bytes)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fixture(audience: u64, stopped: bool, bytes: Bytes) -> Self {
+        Self {
+            audience,
+            stopped: Arc::new(AtomicBool::new(stopped)),
+            bytes,
+        }
+    }
+}
+
+struct PacketOutput {
+    sender: tokio::sync::mpsc::Sender<CapturedAudio>,
+    audience: u64,
+    stopped: Arc<AtomicBool>,
+}
+
 pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -64,7 +94,7 @@ pub struct Capture {
 impl Capture {
     pub fn start(
         source: PreparedSource,
-        sender: tokio::sync::mpsc::Sender<Bytes>,
+        sender: tokio::sync::mpsc::Sender<CapturedAudio>,
         audience: impl Fn() -> Option<u64> + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -88,7 +118,11 @@ impl Capture {
                 // or application monitoring survives a stretch without any viewers.
                 if let Err(error) = run(
                     source.clone(),
-                    sender.clone(),
+                    PacketOutput {
+                        sender: sender.clone(),
+                        audience: epoch,
+                        stopped: flag.clone(),
+                    },
                     &active,
                     capture_drops.clone(),
                 ) {
@@ -108,7 +142,7 @@ impl Capture {
 }
 impl Drop for Capture {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
@@ -116,13 +150,13 @@ impl Drop for Capture {
     }
 }
 
-fn submit_packet(
-    sender: &tokio::sync::mpsc::Sender<Bytes>,
-    packet: Vec<u8>,
-    dropped: &AtomicU64,
-) -> bool {
+fn submit_packet(output: &PacketOutput, packet: Vec<u8>, dropped: &AtomicU64) -> bool {
     use tokio::sync::mpsc::error::TrySendError;
-    match sender.try_send(Bytes::from(packet)) {
+    match output.sender.try_send(CapturedAudio {
+        audience: output.audience,
+        stopped: output.stopped.clone(),
+        bytes: Bytes::from(packet),
+    }) {
         Ok(()) => true,
         Err(TrySendError::Full(_)) => {
             dropped.fetch_add(1, Ordering::Relaxed);
@@ -135,7 +169,7 @@ fn submit_packet(
 #[cfg(windows)]
 fn run(
     source: Arc<PreparedSource>,
-    sender: tokio::sync::mpsc::Sender<Bytes>,
+    output: PacketOutput,
     active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
@@ -189,7 +223,7 @@ fn run(
                     packet.extend_from_slice(&((sample * 32767.0) as i16).to_le_bytes());
                 }
                 sequence += 1;
-                if !active() || !submit_packet(&sender, packet, &dropped_packets) {
+                if !active() || !submit_packet(&output, packet, &dropped_packets) {
                     return Ok(());
                 }
             }
@@ -199,6 +233,33 @@ fn run(
     })();
     let _ = client.stop_stream();
     result
+}
+
+#[cfg(test)]
+#[test]
+fn queued_audio_expires_when_its_capture_ends_even_when_the_audience_stays() {
+    let (sender, mut inbox) = tokio::sync::mpsc::channel(2);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let output = PacketOutput {
+        sender,
+        audience: 7,
+        stopped: stopped.clone(),
+    };
+    let drops = AtomicU64::default();
+    assert!(submit_packet(&output, vec![1], &drops));
+    assert!(submit_packet(&output, vec![2], &drops));
+    assert_eq!(
+        inbox
+            .try_recv()
+            .unwrap()
+            .into_current(Some(7))
+            .unwrap()
+            .as_ref(),
+        &[1]
+    );
+    stopped.store(true, Ordering::Release);
+    assert!(inbox.try_recv().unwrap().into_current(Some(7)).is_none());
+    assert_eq!(drops.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(all(feature = "test-support", windows))]

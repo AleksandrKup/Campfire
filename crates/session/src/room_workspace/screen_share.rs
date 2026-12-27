@@ -24,7 +24,7 @@ mod telemetry;
 pub(super) use crate::platform::AudioApplicationsCompletion as ApplicationsCompletion;
 pub(super) use preview::{PreviewJob, Requests};
 pub(super) mod playback;
-use playback::{Monitor, WatchedStream, is_sharing};
+use playback::{Monitor, WatchSource, WatchedStream};
 
 pub fn preferences(settings: &crate::profile_settings::Settings) -> Preferences {
     let limit = settings.screen_bitrate_limit();
@@ -144,18 +144,20 @@ impl Controller {
             Request::Monitor { peer, enabled } => {
                 let local = peer == session.own_id;
                 let result = if enabled {
-                    if !is_sharing(&session.members, &peer) && !(local && sharing.active.is_some())
-                    {
-                        Err(Error::NotConnected)
+                    let source = if local {
+                        sharing.active.is_some().then_some(WatchSource::Local)
                     } else {
+                        WatchSource::remote(&session.members, &peer)
+                    };
+                    source.ok_or(Error::NotConnected).and_then(|source| {
                         sharing.watch(
                             &peer,
                             &session.connection,
                             &mut session.voice,
                             &self.settings,
-                            local,
+                            source,
                         )
-                    }
+                    })
                 } else {
                     sharing.unwatch(&peer, &session.connection, &mut session.voice);
                     Ok(())
@@ -375,10 +377,12 @@ impl Session {
         if settings.hide_own_stream {
             return None;
         }
-        Some(match self.watch(peer, connection, voice, settings, true) {
-            Ok(()) => Event::Incoming(self.monitors.get(peer)?.snapshot(peer)),
-            Err(error) => Event::Failed(error),
-        })
+        Some(
+            match self.watch(peer, connection, voice, settings, WatchSource::Local) {
+                Ok(()) => Event::Incoming(self.monitors.get(peer)?.snapshot(peer)),
+                Err(error) => Event::Failed(error),
+            },
+        )
     }
     pub(super) fn presence(&self) -> (bool, bool) {
         (

@@ -229,7 +229,7 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
         ensure!(Instant::now() < packet_by, "No packet from the open window");
         thread::sleep(Duration::from_millis(5));
     };
-    let first_packet = EncodedVideoPacket::parse(first_packet)?;
+    let first_packet = EncodedVideoPacket::parse(first_packet.bytes)?;
     ensure!(
         (first_packet.width, first_packet.height) == (WIDTH as u32, HEIGHT as u32),
         "Expected a 4K packet from the open window"
@@ -248,7 +248,7 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
     pressure.set_audience(1, false);
     let resumed = loop {
         if let Ok(packet) = packets.try_recv() {
-            break EncodedVideoPacket::parse(packet)?;
+            break EncodedVideoPacket::parse(packet.bytes)?;
         }
         ensure!(
             requested.elapsed() < Duration::from_secs(4),
@@ -261,16 +261,37 @@ pub fn closing_a_shared_window_reports_the_source_end() -> Result<()> {
         "4K standby: 0 extra packets in 550 ms, first viewer got a keyframe on a still window after {:.2} ms",
         requested.elapsed().as_secs_f64() * 1000.
     );
+    let mut previous = (resumed.session, resumed.sequence);
+    for viewers in [2, 3] {
+        let joined = Instant::now();
+        pressure.set_audience(viewers, false);
+        loop {
+            if let Ok(packet) = packets.try_recv() {
+                let frame = EncodedVideoPacket::parse(packet.bytes)?;
+                if frame.keyframe && (frame.session, frame.sequence) != previous {
+                    previous = (frame.session, frame.sequence);
+                    break;
+                }
+            }
+            ensure!(
+                joined.elapsed() < Duration::from_secs(3),
+                "No 4K keyframe for viewer {viewers}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            "Static 4K viewer {viewers} received its keyframe after {:.2} ms",
+            joined.elapsed().as_secs_f64() * 1000.
+        );
+    }
     // The entire disconnect may fall between two worker feedback samples.
     pressure.set_audience(0, false);
     pressure.set_audience(1, false);
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if let Ok(packet) = packets.try_recv() {
-            let frame = EncodedVideoPacket::parse(packet)?;
-            if frame.keyframe
-                && (frame.session != resumed.session || frame.sequence > resumed.sequence)
-            {
+            let frame = EncodedVideoPacket::parse(packet.bytes)?;
+            if frame.keyframe && (frame.session, frame.sequence) != previous {
                 break;
             }
         }
@@ -346,8 +367,8 @@ pub fn automatic_capture_switches_hevc_h264_without_restarting_source() -> Resul
             if let Ok(error) = sharing.errors.try_recv() {
                 anyhow::bail!("Automatic capture failed: {error}");
             }
-            if let Ok(bytes) = packets.try_recv() {
-                let packet = EncodedVideoPacket::parse(bytes)?;
+            if let Ok(frame) = packets.try_recv() {
+                let packet = EncodedVideoPacket::parse(frame.bytes)?;
                 ensure!((packet.width, packet.height) == (WIDTH as u32, HEIGHT as u32));
                 if packet.codec == codec
                     && packet.keyframe

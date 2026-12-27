@@ -298,11 +298,11 @@ pub struct RoomHandle {
     pub(crate) edits_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub audio: VoiceSender,
     pub audio_events: VoiceEvents,
-    pub system_audio: mpsc::Sender<Bytes>,
+    pub system_audio: mpsc::Sender<campfire_audio::desktop_capture::CapturedAudio>,
     pub(crate) system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "test-support")]
     pub system_audio_events: standard_channel::Receiver<(String, Bytes)>,
-    pub screen: mpsc::Sender<Bytes>,
+    pub screen: mpsc::Sender<crate::video_wire::CapturedVideo>,
     pub screen_delivery: ScreenDelivery,
     #[cfg(feature = "test-support")]
     pub screen_events: standard_channel::Receiver<(String, Bytes)>,
@@ -310,6 +310,18 @@ pub struct RoomHandle {
     pub video_send_pressure: Arc<VideoSendPressure>,
 }
 impl RoomHandle {
+    #[cfg(feature = "test-support")]
+    pub fn send_screen_audio(&self, bytes: Bytes) -> Result<()> {
+        let audience = self
+            .video_send_pressure
+            .audio_audience()
+            .expect("expected an active viewer");
+        self.system_audio.blocking_send(
+            campfire_audio::desktop_capture::CapturedAudio::fixture(audience, false, bytes),
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn take_remaining_events(&mut self) -> standard_channel::Receiver<Event> {
         self.initial_history.retain_on_close();
         std::mem::replace(&mut self.events, standard_channel::channel().1)
@@ -419,9 +431,9 @@ struct RoomChannels {
     audio: voice::VoiceQueueReceiver,
     audio_events: voice::VoiceDelivery,
     voice_route: voice::LocalVoiceRoute,
-    system_audio: mpsc::Receiver<Bytes>,
+    system_audio: mpsc::Receiver<campfire_audio::desktop_capture::CapturedAudio>,
     system_audio_rejected: Arc<std::sync::atomic::AtomicU64>,
-    screen: mpsc::Receiver<Bytes>,
+    screen: mpsc::Receiver<crate::video_wire::CapturedVideo>,
     screen_events: screens::ScreenDelivery,
     uploads: crate::files::uploads::Uploads,
     video_send_pressure: Arc<VideoSendPressure>,

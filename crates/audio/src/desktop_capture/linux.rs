@@ -1,6 +1,6 @@
 use super::CaptureSource;
+use super::PacketOutput;
 use anyhow::{Context, Result, ensure};
-use bytes::Bytes;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
@@ -510,7 +510,7 @@ impl Drop for StreamCatalog {
 
 pub(super) fn run(
     source: Arc<PreparedSource>,
-    sender: tokio::sync::mpsc::Sender<Bytes>,
+    output: PacketOutput,
     active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
 ) -> Result<()> {
@@ -520,11 +520,11 @@ pub(super) fn run(
         CATALOG_REFRESH,
         move |stop| streams(&source, stop),
     )?;
-    run_capture(sender, active, dropped_packets, catalog, Monitor::start)
+    run_capture(output, active, dropped_packets, catalog, Monitor::start)
 }
 
 fn run_capture(
-    sender: tokio::sync::mpsc::Sender<Bytes>,
+    output: PacketOutput,
     active: &dyn Fn() -> bool,
     dropped_packets: Arc<AtomicU64>,
     catalog: StreamCatalog,
@@ -535,7 +535,7 @@ fn run_capture(
     let mut monitors = BTreeMap::<Stream, Monitor>::new();
     let mut last_catalog_success = None;
     let mut next_packet = Instant::now();
-    while active() && !sender.is_closed() {
+    while active() && !output.sender.is_closed() {
         if let Some(result) = catalog.take() {
             let selected = match result {
                 Err(_) if !active() => break,
@@ -580,7 +580,7 @@ fn run_capture(
                 );
             }
             sequence = sequence.wrapping_add(1);
-            if !active() || !super::submit_packet(&sender, packet, &dropped_packets) {
+            if !active() || !super::submit_packet(&output, packet, &dropped_packets) {
                 break;
             }
         }
@@ -677,7 +677,11 @@ pub(super) mod fixture_cases {
         let capturing = stop.clone();
         let capture = std::thread::spawn(move || {
             run_capture(
-                sender,
+                PacketOutput {
+                    sender,
+                    audience: 17,
+                    stopped: capturing.clone(),
+                },
                 &|| !capturing.load(Ordering::Relaxed),
                 Arc::new(AtomicU64::new(0)),
                 catalog,
@@ -692,7 +696,9 @@ pub(super) mod fixture_cases {
         let mut audible_while_scanning = 0;
         let mut valid_packets = true;
         while Instant::now() < deadline && audible_while_scanning < 80 {
-            if let Ok(packet) = received.try_recv() {
+            if let Ok(captured) = received.try_recv() {
+                let packet = captured.bytes;
+                valid_packets &= captured.audience == 17;
                 if !crate::screen_audio::ScreenAudioInput::is_packet(&packet) {
                     valid_packets = false;
                     break;

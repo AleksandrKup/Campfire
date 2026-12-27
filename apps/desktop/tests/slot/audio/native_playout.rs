@@ -162,7 +162,7 @@ fn screen_audio_reaches_native_output_while_the_interface_is_not_polled() -> Res
                 packet[..4].copy_from_slice(b"CFA2");
                 packet[4..12].copy_from_slice(&1_u64.to_be_bytes());
                 packet[12..20].copy_from_slice(&sequence.to_be_bytes());
-                source.system_audio.blocking_send(packet.into())?;
+                source.send_screen_audio(packet.into())?;
             }
             std::thread::sleep(Duration::from_millis(20));
         }

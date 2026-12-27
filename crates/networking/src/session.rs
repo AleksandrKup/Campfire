@@ -256,8 +256,8 @@ impl RoomConnection {
     pub fn sharing_output(
         &self,
     ) -> (
-        &Sender<bytes::Bytes>,
-        &Sender<bytes::Bytes>,
+        &Sender<crate::video_wire::CapturedVideo>,
+        &Sender<campfire_audio::desktop_capture::CapturedAudio>,
         &Arc<crate::video_wire::VideoSendPressure>,
     ) {
         (

@@ -180,14 +180,30 @@ impl VideoEncoder {
         let _ = self.inner.cut();
     }
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<Bytes>> {
-        let backend = self.inner.name().to_owned();
         let output = self.inner.encode(frame).with_context(|| {
+            let backend = self.inner.name();
             format!(
                 "Ошибка кодировщика {backend}. Можно выбрать другой режим в настройках трансляции"
             )
         })?;
         self.pack(output)
     }
+    pub(crate) fn encode_for_share(
+        &mut self,
+        frame: &Frame,
+        flush_if_buffered: bool,
+    ) -> Result<Vec<Bytes>> {
+        let packets = self.encode(frame)?;
+        if !packets.is_empty() || !flush_if_buffered {
+            return Ok(packets);
+        }
+        // A hardware encoder can buffer the only input on a static screen.
+        // Drain once at start/recovery, never once per ordinary predicted frame.
+        let packets = self.drain_packets()?;
+        self.request_keyframe();
+        Ok(packets)
+    }
+
     pub(crate) fn set_bitrate(&mut self, bits_per_second: u64) -> Result<()> {
         self.inner
             .set_bitrate(moq_net::bandwidth::Rate::from_bps(bits_per_second))?;

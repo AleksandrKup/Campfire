@@ -94,7 +94,11 @@ impl VideoSendPressure {
 
     pub fn set_audience(&self, viewers: usize, hevc_compatible: bool) {
         self.update_audience(|current| {
-            if current.remote == 0 && viewers != 0 {
+            // A new QUIC stream cannot start with a predicted frame. Each new
+            // destination needs its own request even within the decoder cooldown.
+            if viewers > current.remote
+                || (viewers != 0 && current.hevc_compatible != hevc_compatible)
+            {
                 current.keyframe_request = current.keyframe_request.wrapping_add(1);
             }
             current.remote = viewers;
@@ -125,17 +129,23 @@ impl VideoSendPressure {
         if previous.remote == 0 && current.remote != 0 {
             current.audio_epoch = current.audio_epoch.wrapping_add(1);
         }
-        if current.needs_video() && current.keyframe_request != previous.keyframe_request {
+        if current.needs_video() != previous.needs_video()
+            || (current.needs_video() && current.keyframe_request != previous.keyframe_request)
+        {
             // One capture loop per worker. Retain the permit across cancelled frame reads.
             self.demand_changed.notify_one();
         }
     }
 
-    pub async fn wait_for_video_request(&self, handled: u64) {
+    /// Returns false when an idle source can release its encoder without
+    /// waiting for the capture backend to produce another frame.
+    pub async fn wait_for_video_change(&self, handled: u64, encoding: bool) -> bool {
         loop {
             let current = *self.audience.lock().unwrap();
-            if current.needs_video() && current.keyframe_request != handled {
-                return;
+            if current.needs_video() != encoding
+                || (encoding && current.keyframe_request != handled)
+            {
+                return current.needs_video();
             }
             self.demand_changed.notified().await;
         }
@@ -163,10 +173,14 @@ impl VideoSendPressure {
             now.saturating_duration_since(previous) >= super::KEYFRAME_REQUEST_INTERVAL
         }) {
             *last = Some(now);
-            self.update_audience(|current| {
-                current.keyframe_request = current.keyframe_request.wrapping_add(1);
-            });
+            self.request_stream_start();
         }
+    }
+
+    pub(crate) fn request_stream_start(&self) {
+        self.update_audience(|current| {
+            current.keyframe_request = current.keyframe_request.wrapping_add(1);
+        });
     }
 
     fn recent_bandwidth(&self, now: Instant) -> Option<u64> {
@@ -397,7 +411,7 @@ async fn local_preview_only_wakes_video_and_stays_out_of_the_remote_audience() {
     worker.update_from_client(source.feedback());
     assert!(!worker.feedback().video_requested());
     let mut pending =
-        std::pin::pin!(worker.wait_for_video_request(worker.feedback().keyframe_request));
+        std::pin::pin!(worker.wait_for_video_change(worker.feedback().keyframe_request, false));
     tokio::select! {
         biased;
         _ = &mut pending => panic!("a stale wake must not resume an idle encoder"),
@@ -416,13 +430,47 @@ async fn local_preview_only_wakes_video_and_stays_out_of_the_remote_audience() {
     worker.update_from_client(source.feedback());
     tokio::time::timeout(
         Duration::from_secs(1),
-        worker.wait_for_video_request(handled),
+        worker.wait_for_video_change(handled, true),
     )
     .await
     .unwrap();
     let handled = worker.feedback().keyframe_request;
     worker.update_from_client(source.feedback());
     assert_eq!(handled, worker.feedback().keyframe_request);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn each_new_video_stream_gets_a_frame_and_the_last_departure_releases_a_stalled_encoder() {
+    let source = VideoSendPressure::default();
+    let worker = VideoSendPressure::default();
+    source.set_audience(1, false);
+    source.request_keyframe(Instant::now());
+    worker.update_from_client(source.feedback());
+    let mut revision = worker.feedback().keyframe_request;
+    for viewers in [2, 3] {
+        source.set_audience(viewers, false);
+        worker.update_from_client(source.feedback());
+        assert_ne!(worker.feedback().keyframe_request, revision);
+        revision = worker.feedback().keyframe_request;
+        source.set_audience(viewers, false);
+        assert_eq!(source.feedback().keyframe_request, revision);
+    }
+    source.request_stream_start();
+    assert_ne!(source.feedback().keyframe_request, revision);
+    worker.update_from_client(source.feedback());
+    let handled = worker.feedback().keyframe_request;
+    let wait = worker.wait_for_video_change(handled, true);
+    let leave = async {
+        tokio::task::yield_now().await;
+        source.set_audience(0, false);
+        worker.update_from_client(source.feedback());
+    };
+    let (active, ()) =
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(wait, leave) })
+            .await
+            .unwrap();
+    assert!(!active);
 }
 
 #[cfg(test)]

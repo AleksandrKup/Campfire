@@ -113,7 +113,7 @@ fn main_escape<Workspace: RoomWorkspace, Exporter>(
     {
         return Message::CallEscape(id);
     }
-    if state.settings.is_open() {
+    let target = if state.settings.is_open() {
         Message::Settings(settings::Message::Close)
     } else if state.room_entry.is_open() {
         Message::RoomEntry(room_entry::Message::Cancel)
@@ -140,13 +140,53 @@ fn main_escape<Workspace: RoomWorkspace, Exporter>(
     } else if state.history_search.is_open()
         && !state.chat_media.is_open()
         && !state.chat_mentions.is_open()
-        && !state.call_panel.grid.is_fullscreen()
         && state.room_input_available()
     {
         Message::HistorySearch(history_search::Message::Close)
     } else {
         Message::CallEscape(id)
+    };
+    visible_escape(id, state.call_panel.grid.is_fullscreen(), target)
+}
+
+fn visible_escape(id: window::Id, fullscreen: bool, target: Message) -> Message {
+    // Fullscreen replaces the workspace, but its dialogs and context menus
+    // still render above the call. Leave the hidden panels as they were.
+    match target {
+        Message::Contacts(contacts::Message::Close)
+        | Message::DismissMenu
+        | Message::CloseQuality
+        | Message::HistorySearch(history_search::Message::Close)
+            if fullscreen =>
+        {
+            Message::CallEscape(id)
+        }
+        other => other,
     }
+}
+
+#[test]
+fn fullscreen_escape_skips_hidden_panels_but_dismisses_visible_menus() {
+    let id = window::Id::unique();
+    for panel in [
+        Message::CloseQuality,
+        Message::DismissMenu,
+        Message::HistorySearch(history_search::Message::Close),
+        Message::Contacts(contacts::Message::Close),
+    ] {
+        assert!(
+            matches!(visible_escape(id, true, panel), Message::CallEscape(owner) if owner == id)
+        );
+    }
+    let menu = Message::Contacts(contacts::Message::DismissFriendMenu);
+    assert!(matches!(
+        visible_escape(id, true, menu),
+        Message::Contacts(contacts::Message::DismissFriendMenu)
+    ));
+    assert!(matches!(
+        visible_escape(id, false, Message::CloseQuality),
+        Message::CloseQuality
+    ));
 }
 
 fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
@@ -491,7 +531,9 @@ fn update_inner<
                 );
                 return Task::none();
             }
-            if state.room_input_available() && state.call_panel.grid.is_fullscreen() {
+            // main_escape has already resolved visible dialogs. The contacts
+            // page can remain open underneath a call entered by global shortcut.
+            if state.call_panel.grid.is_fullscreen() {
                 return state.call_fullscreen(crate::calls::Message::ExitFullscreen);
             }
             if state.chat_mentions.is_open() && state.can_edit_composer() {

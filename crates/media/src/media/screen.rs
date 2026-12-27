@@ -204,6 +204,7 @@ impl Sharing {
                     );
                     let mut hevc_encoder_failed = false;
                     let mut keyframe_request = send_pressure.feedback().keyframe_request;
+                    let mut requested_cut = keyframe_request;
                     loop {
                         let mut capture = tokio::select! {
                             _=stopped.changed() => return Ok(()),
@@ -238,12 +239,22 @@ impl Sharing {
                                     }
                                     (frame, false)
                                 },
-                                _ = async {
-                                    send_pressure.wait_for_video_request(keyframe_request).await;
+                                replay = async {
+                                    if !send_pressure.wait_for_video_change(keyframe_request, encoder.is_some()).await {
+                                        return false;
+                                    }
                                     // Give a moving source two frame intervals to supply a fresher
                                     // image. Only a stalled source needs a replay with a new timeline.
                                     tokio::time::sleep(std::time::Duration::from_millis(70)).await;
-                                }, if last_surface.is_some() && waiting.is_none() => (last_surface.take(), true),
+                                    true
+                                }, if last_surface.is_some() && waiting.is_none() => {
+                                    if !replay {
+                                        // WGC may stop returning frames while the source is minimized.
+                                        encoder = None;
+                                        continue;
+                                    }
+                                    (last_surface.take(), true)
+                                },
                             };
                             let packets = if let Some(frame) = frame {
                                 let feedback = send_pressure.feedback();
@@ -315,24 +326,35 @@ impl Sharing {
                                             )
                                         },
                                     ).map_err(encoder_failure)?;
-                                    if feedback.keyframe_request != keyframe_request {
+                                    if feedback.keyframe_request != requested_cut {
                                         active_encoder.request_keyframe();
                                     }
                                 }
-                                let packets = match active_encoder.encode(&frame) {
+                                let first_attempt = feedback.keyframe_request != requested_cut;
+                                requested_cut = feedback.keyframe_request;
+                                let flush_if_buffered = replaying || first_attempt || waiting.is_some();
+                                let packets = match active_encoder.encode_for_share(&frame, flush_if_buffered) {
                                     Ok(packets) => packets,
                                     Err(_) if quality.encoder == campfire_application::screen_share::EncoderMode::Automatic && selected_mode == campfire_application::screen_share::EncoderMode::HardwareHevc => {
                                         hevc_encoder_failed = true;
                                         let bitrate = adaptive.prepare_encoder(&counters, send_pressure.feedback());
                                         let mut fallback = VideoEncoder::for_sharing(&frame, quality.frames_per_second, bitrate, campfire_application::screen_share::EncoderMode::Hardware, idle).map_err(encoder_failure)?;
-                                        let packets = fallback.encode(&frame).map_err(encoder_failure)?;
+                                        let packets = fallback.encode_for_share(&frame, flush_if_buffered).map_err(encoder_failure)?;
                                         counters.set_encoder(fallback.backend_name());
                                         encoder = Some(fallback);
                                         packets
                                     }
                                     Err(error) => return Err(encoder_failure(error).into()),
                                 };
-                                keyframe_request = feedback.keyframe_request;
+                                if feedback.keyframe_request != keyframe_request
+                                    && packets.iter().any(|packet| {
+                                        EncodedVideoPacket::parse(packet.clone()).is_ok_and(|frame| frame.keyframe)
+                                    })
+                                {
+                                    // A driver may delay a requested IDR. If capture then stalls,
+                                    // keep this request pending for the single-surface replay.
+                                    keyframe_request = feedback.keyframe_request;
+                                }
                                 last_surface = Some(frame);
                                 counters.record_encode_time(encoding_started.elapsed());
                                 packets
@@ -473,7 +495,7 @@ pub(crate) mod tests {
         let initial = tokio::time::timeout(Duration::from_secs(3), packets.recv())
             .await?
             .context("No activation sample")?;
-        anyhow::ensure!(EncodedVideoPacket::parse(initial)?.keyframe);
+        anyhow::ensure!(EncodedVideoPacket::parse(initial.bytes)?.keyframe);
         anyhow::ensure!(
             tokio::time::timeout(Duration::from_millis(300), packets.recv())
                 .await
@@ -500,7 +522,7 @@ pub(crate) mod tests {
             if let Ok(Some(packet)) =
                 tokio::time::timeout(Duration::from_millis(100), packets.recv()).await
             {
-                player.submit(packet);
+                player.submit(packet.bytes);
             }
             if let Some(frame) = player.take_latest() {
                 anyhow::ensure!(frame.size() == Size::new(640, 360));

@@ -23,8 +23,9 @@ impl Session {
         connection: &RoomConnection,
         voice: &mut WorkspaceVoice,
         settings: &Settings,
-        local: bool,
+        source: WatchSource,
     ) -> Result<(), Error> {
+        let local = matches!(source, WatchSource::Local);
         if self.monitors.contains_key(peer) {
             return Ok(());
         }
@@ -32,23 +33,18 @@ impl Session {
         let player = self.media.start_player(peer);
         let monitor = Arc::new(Monitor::new(player.input()));
         let sink: Arc<dyn VideoPacketSink> = monitor.clone();
-        connection
-            .screen_delivery()
-            .watch(peer, Arc::downgrade(&sink));
-        if !local
-            && let Err(error) = connection.try_send(Command::Watch {
-                peer: peer.to_owned(),
-                enabled: true,
+        let broadcast_id = source
+            .register(connection.commands(), peer, |id| {
+                connection
+                    .screen_delivery()
+                    .watch(peer, Arc::downgrade(&sink), id);
             })
-        {
-            connection.screen_delivery().unwatch(peer);
-            self.media.remove_frame(peer);
-            return Err(Error::Queue(error));
-        }
+            .inspect_err(|_| self.media.remove_frame(peer))?;
         self.pending_unwatch.retain(|previous| previous != peer);
         let config = settings.stream_volumes.get(peer);
         let mut stream = WatchedStream {
             peer_id,
+            broadcast_id,
             player,
             monitor,
             reported: None,
@@ -143,7 +139,7 @@ impl Session {
             self.monitors
                 .iter()
                 .filter(|(_, stream)| !stream.local)
-                .map(|(peer, stream)| (peer.as_str(), stream.peer_id)),
+                .map(|(peer, stream)| (peer.as_str(), (stream.peer_id, stream.broadcast_id))),
             members,
         );
         for peer in stopped {
@@ -211,7 +207,12 @@ impl Session {
 }
 
 fn stopped_remote_monitors<'a>(
-    mut watching: impl Iterator<Item = (&'a str, campfire_networking::identity::EndpointId)>,
+    mut watching: impl Iterator<
+        Item = (
+            &'a str,
+            (campfire_networking::identity::EndpointId, Option<u64>),
+        ),
+    >,
     members: &[campfire_networking::room::Member],
 ) -> Vec<String> {
     let Some(first) = watching.next() else {
@@ -220,7 +221,7 @@ fn stopped_remote_monitors<'a>(
     let sharing: std::collections::HashSet<_> = members
         .iter()
         .filter(|member| member.presence.sharing)
-        .map(|member| member.address.id)
+        .map(|member| (member.address.id, member.presence.broadcast_id))
         .collect();
     std::iter::once(first)
         .chain(watching)
@@ -229,17 +230,53 @@ fn stopped_remote_monitors<'a>(
         .collect()
 }
 
-pub(super) fn is_sharing(members: &[campfire_networking::room::Member], peer: &str) -> bool {
-    peer.parse::<campfire_networking::identity::EndpointId>()
-        .is_ok_and(|peer| {
-            members
-                .iter()
-                .any(|member| member.presence.sharing && member.address.id == peer)
-        })
+pub(super) enum WatchSource {
+    Local,
+    Remote(Option<u64>),
+}
+
+impl WatchSource {
+    fn register(
+        self,
+        commands: &dyn CommandSink<Command>,
+        peer: &str,
+        mut attach: impl FnMut(Option<u64>),
+    ) -> Result<Option<u64>, Error> {
+        let Self::Remote(id) = self else {
+            attach(None);
+            return Ok(None);
+        };
+        // A replacement connection restores subscriptions directly from
+        // screen delivery. Expose this one only after reserving the command.
+        commands
+            .try_send_with(&mut || {
+                attach(id);
+                Command::Watch {
+                    peer: peer.to_owned(),
+                    enabled: true,
+                }
+            })
+            .map_err(Error::Queue)?;
+        Ok(id)
+    }
+
+    pub(super) fn remote(
+        members: &[campfire_networking::room::Member],
+        peer: &str,
+    ) -> Option<Self> {
+        let peer = peer
+            .parse::<campfire_networking::identity::EndpointId>()
+            .ok()?;
+        let publisher = members
+            .iter()
+            .find(|member| member.presence.sharing && member.address.id == peer)?;
+        Some(Self::Remote(publisher.presence.broadcast_id))
+    }
 }
 
 pub(super) struct WatchedStream {
     pub(super) peer_id: campfire_networking::identity::EndpointId,
+    broadcast_id: Option<u64>,
     player: Box<dyn StreamPlayer>,
     pub(super) monitor: Arc<Monitor>,
     reported: Option<(u64, VideoSummary, Option<SourceRates>, ViewerSample)>,
@@ -492,6 +529,53 @@ pub(in crate::room_workspace) mod tests {
 
 #[cfg(test)]
 #[test]
+fn remote_monitor_is_visible_to_reconnect_only_after_reserving_its_command() {
+    use campfire_application::session::QueueUnavailable;
+    use campfire_networking::session::Queue;
+
+    let (sender, mut commands) = tokio::sync::mpsc::channel(1);
+    let queue = Queue(&sender);
+    let remote = || WatchSource::Remote(Some(7));
+    sender.try_send(Command::NetworkChanged).unwrap();
+    for source in [WatchSource::Remote(None), remote()] {
+        assert_eq!(
+            source.register(&queue, "peer", |_| panic!("full queue exposed a monitor")),
+            Err(Error::Queue(QueueUnavailable::Full))
+        );
+    }
+    let mut preview = false;
+    assert_eq!(
+        WatchSource::Local.register(&queue, "own", |id| {
+            assert_eq!(id, None);
+            preview = true;
+        }),
+        Ok(None)
+    );
+    assert!(preview);
+    assert!(matches!(commands.try_recv(), Ok(Command::NetworkChanged)));
+    let mut registered = None;
+    assert_eq!(
+        remote().register(&queue, "peer", |id| {
+            assert_eq!(sender.capacity(), 0);
+            assert!(commands.try_recv().is_err());
+            registered = id;
+        }),
+        Ok(Some(7))
+    );
+    assert_eq!(registered, Some(7));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::Watch { peer, enabled: true }) if peer == "peer"
+    ));
+    drop(commands);
+    assert_eq!(
+        remote().register(&queue, "peer", |_| panic!("closed queue exposed a monitor")),
+        Err(Error::Queue(QueueUnavailable::Closed))
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn rapid_restart_or_departure_releases_only_the_previous_remote_monitor() {
     use campfire_networking::{
         identity::{EndpointAddr, SecretKey},
@@ -515,7 +599,9 @@ fn rapid_restart_or_departure_releases_only_the_previous_remote_monitor() {
     for sharing in [true, false, true] {
         sender.presence.sharing = sharing;
         for peer in stopped_remote_monitors(
-            watching.iter().map(|(name, id)| (name.as_str(), *id)),
+            watching
+                .iter()
+                .map(|(name, id)| (name.as_str(), (*id, None))),
             &[sender.clone(), other.clone()],
         ) {
             assert!(watching.remove(&peer).is_some());
@@ -523,9 +609,25 @@ fn rapid_restart_or_departure_releases_only_the_previous_remote_monitor() {
     }
     assert!(watching.insert("first".into(), sender.address.id).is_none());
     assert_eq!(watching.len(), 2);
+    // A replacement connection can deliver the new broadcast without an
+    // intervening idle snapshot. Only the monitor for the previous ID stops.
+    sender.presence.broadcast_id = Some(2);
     assert_eq!(
         stopped_remote_monitors(
-            watching.iter().map(|(name, id)| (name.as_str(), *id)),
+            [
+                ("old", (sender.address.id, Some(1))),
+                ("current", (sender.address.id, Some(2)))
+            ]
+            .into_iter(),
+            &[sender]
+        ),
+        ["old"]
+    );
+    assert_eq!(
+        stopped_remote_monitors(
+            watching
+                .iter()
+                .map(|(name, id)| (name.as_str(), (*id, None))),
             &[other]
         ),
         ["first"]
