@@ -249,7 +249,10 @@ impl State {
     }
 
     pub(super) fn accepts_drop(&self) -> bool {
-        self.sending.is_none() && self.catalog.is_none() && !self.images.is_open()
+        self.picker.is_none()
+            && self.sending.is_none()
+            && self.catalog.is_none()
+            && !self.images.is_open()
     }
 
     pub(super) fn is_sending(&self) -> bool {
@@ -331,17 +334,15 @@ impl State {
         }
         let ticket = SessionId::unique();
         let action = match message {
-            Message::Pick
-                if self.picker.is_none() && !self.is_sending() && self.catalog.is_none() =>
-            {
+            Message::Pick if self.accepts_drop() => {
                 self.picker = Some(ticket);
                 FileAction::Pick
             }
-            Message::PasteImage if self.picker.is_none() && self.accepts_drop() => {
+            Message::PasteImage if self.accepts_drop() => {
                 self.picker = Some(ticket);
                 FileAction::PasteImage
             }
-            Message::Dropped(path) if !self.is_sending() && self.catalog.is_none() => {
+            Message::Dropped(path) if self.accepts_drop() => {
                 self.select(vec![path]);
                 return None;
             }
@@ -1709,6 +1710,7 @@ mod tests {
         let mut state = State::default();
         state.set_destination(Some(destination(TextChannel::General)));
         state.update(Message::Dropped(std::env::temp_dir().join("selected-file")));
+        assert!(state.accepts_drop());
         for index in 0..MAX_ATTACHMENTS - 1 {
             paste_image(&mut state, vec![index as u8].into());
         }
@@ -1732,6 +1734,11 @@ mod tests {
         let original = destination(TextChannel::General);
         state.set_destination(Some(original.clone()));
         let request = state.update(Message::Pick).unwrap();
+        assert!(!state.accepts_drop());
+        state.update(Message::Dropped(
+            std::env::temp_dir().join("drop-behind-picker"),
+        ));
+        assert!(!state.dialog_open());
         state.set_destination(Some(Destination {
             channel: TextChannel::Games,
             ..original.clone()

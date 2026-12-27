@@ -201,9 +201,7 @@ fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
         && !state.room_management.open
         && state.profile_card.is_none()
         && !state.chat_web.is_open()
-        && state.call_panel.selection.is_none()
-        && state.call_panel.snapshot.incoming.is_none()
-        && !state.call_panel.missed_open
+        && !state.call_panel.covers_contacts()
         && !state.screen_share.dialog_open()
         && !state.chat_actions.dialog_open()
         && !state.files.dialog_open()

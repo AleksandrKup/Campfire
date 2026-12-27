@@ -1525,10 +1525,20 @@ mod tests {
                 delivery: Delivery::Received,
             },
         };
+        let mut call = crate::main_window::call_panel::Panel::default();
+        call.grid.update(crate::calls::Message::ToggleFullscreen);
+        panel.set_view_visible(!call.covers_contacts());
         panel.apply(incoming(1));
+        assert!(!panel.shows_conversation(&contact));
+        call.grid.update(crate::calls::Message::ExitFullscreen);
+        assert!(!call.covers_contacts());
+        call.missed_open = true;
+        assert!(call.dialog_or_menu_open() && call.covers_contacts());
+        call.missed_open = false;
+        assert!(!call.dialog_or_menu_open());
         assert!(
             panel.unread.contains(&contact),
-            "hidden/minimized/obstructed window cannot read DM"
+            "a conversation behind the fullscreen call cannot read a DM"
         );
         panel.conversation.as_mut().unwrap().at_bottom = false;
         panel.set_view_visible(true);

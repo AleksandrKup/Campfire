@@ -96,13 +96,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             && self.room.is_some()
             && self.call_chat_visible()
             && self.transition.is_none()
-            && self.panels_are_closed()
-            && !self.room_entry.is_open()
-            && !self.room_management.open
-            && self.profile_card.is_none()
-            && !self.chat_web.is_open()
-            && self.call_panel.selection.is_none()
-            && !self.chat_actions.dialog_open()
+            && self.close_request.is_none()
+            && !self.tray_visibility.is_hidden()
+            && self.room_controls_available()
             && self.files.accepts_drop()
     }
 
