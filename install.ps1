@@ -1,6 +1,7 @@
 param([string]$InstallDirectory = 'D:\ProgramFiles\Campfire')
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'tools/build-paths.ps1')
 $sourceExecutable = Join-Path $PSScriptRoot 'dist\Campfire.exe'
 $installRoot = [IO.Path]::GetFullPath($InstallDirectory)
 $installedExecutable = Join-Path $installRoot 'Campfire.exe'
@@ -12,13 +13,16 @@ $running = Get-Process -Name Campfire -ErrorAction SilentlyContinue |
 if ($running) {
     throw "Закрой Campfire перед обновлением: $installedExecutable"
 }
-New-Item -ItemType Directory -Path $installRoot -Force | Out-Null
 # Only replace the executable. Existing chats, keys and settings are preserved.
-Copy-Item -LiteralPath $sourceExecutable -Destination $installedExecutable -Force
+$pathMap = Get-CampfireBuildPathMap $PSScriptRoot $env:CARGO_TARGET_DIR $env:CARGO_BUILD_BUILD_DIR
+$manifestPath = Join-Path $PSScriptRoot 'dist\Campfire.manifest.json'
+$expectedHash = $null
+if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+    $expectedHash = (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).executable_sha256
+    if ($expectedHash -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid build manifest' }
+}
+Copy-CampfirePortableExecutable $sourceExecutable $installedExecutable $pathMap.Keys $expectedHash
 foreach ($directory in 'Chats', 'Files', 'Settings') {
     New-Item -ItemType Directory -Path (Join-Path $installRoot "DataCampfire\$directory") -Force | Out-Null
 }
-$sourceHash = (Get-FileHash -LiteralPath $sourceExecutable -Algorithm SHA256).Hash
-$installedHash = (Get-FileHash -LiteralPath $installedExecutable -Algorithm SHA256).Hash
-if ($sourceHash -ne $installedHash) { throw 'Не совпала контрольная сумма установленного EXE.' }
 Write-Output $installedExecutable

@@ -79,8 +79,17 @@ try {
     if ($targetKind -eq 'lib') { $build += '--lib' } else { $build += @("--$targetKind", $selectedTarget.name) }
     if ($BuildProfile -eq 'release') { $build += '--release' }
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $messages = @(cargo @build)
-    if ($LASTEXITCODE) { throw 'Test compilation failed' }
+    if ($BuildProfile -eq 'release') {
+        . (Join-Path $PSScriptRoot 'build-paths.ps1')
+        # --target-dir overrides the default metadata paths, but a separate
+        # build directory can still hold generated Rust sources.
+        $separateBuild = if ($workspace.build_directory -ne $workspace.target_directory) { $workspace.build_directory }
+        $pathMap = Get-CampfireBuildPathMap $projectRoot $buildTarget $separateBuild
+        $messages = @(Invoke-CampfireWindowsCargo $pathMap $build)
+    } else {
+        $messages = @(cargo @build)
+        if ($LASTEXITCODE) { throw 'Test compilation failed' }
+    }
     $timer.Stop()
     $artifacts = @(
         foreach ($line in $messages) {

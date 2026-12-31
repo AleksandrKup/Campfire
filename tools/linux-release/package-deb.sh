@@ -77,5 +77,6 @@ Recommends: pulseaudio-utils, xdg-desktop-portal, gstreamer1.0-gl, gstreamer1.0-
 Description: Private peer-to-peer voice and chat for friends
  Campfire provides voice calls, chat, file transfer, and screen sharing.
 EOF
+python3 "$source_root/tools/linux-release/build_paths.py" verify "$package"
 SOURCE_DATE_EPOCH="$timestamp" dpkg-deb --root-owner-group --build "$package" \
     "$output/Campfire-v$version-ubuntu-24.04-amd64.deb"

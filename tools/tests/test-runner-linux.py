@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -14,17 +15,54 @@ def executable(path, source):
     path.chmod(0o700)
 
 
+def check_release_paths(tools, root):
+    helper = runpy.run_path(str(tools / "linux-release/build_paths.py"))
+    stage = root / "portable"
+    stage.mkdir()
+    payload = stage / "Campfire"
+    payload.write_bytes(b"src/sources/channel.rs\0https://docs.rs/crate/example/1/source/Cargo.toml")
+    checkout = root / "shared target" / "checkout"
+    metadata = {"workspace_root": checkout, "target_directory": checkout.parent}
+    environment = {"HOME": root, "OUT_DIR": checkout / "gen", "RUSTFLAGS": "--cfg=fixture"}
+    paths = helper["build_paths"](metadata, environment)
+    flags = helper["encoded_flags"](paths, environment).split("\x1f")
+    assert flags[0] == "--cfg=fixture"
+    assert flags.index(f"--remap-path-prefix={checkout.parent}=target") < flags.index(
+        f"--remap-path-prefix={checkout}=campfire"
+    )
+    markers = [*paths, "/source"]
+    verify = helper["verify_package"]
+    verify(stage, markers)
+    manifest = stage / "Campfire.manifest.json"
+    for data in (
+        str(checkout).encode(),
+        json.dumps(str(environment["OUT_DIR"])).encode(),
+        b"\0" + "/source/apps/desktop".encode("utf-16le"),
+        b"/home/fixture/.cargo/registry",
+    ):
+        manifest.write_bytes(data)
+        try:
+            verify(stage, markers)
+        except ValueError as error:
+            assert manifest.name in str(error)
+        else:
+            raise AssertionError("Package path guard missed a build directory")
+
+
 def main():
     tools = Path(__file__).resolve().parents[1]
     names = json.loads((tools / "quick-tests.json").read_text(encoding="utf-8-sig"))["tests"]
     with tempfile.TemporaryDirectory(prefix="campfire-runner-model-") as temporary:
         root = Path(temporary)
+        check_release_paths(tools, root)
         (root / "tools").mkdir()
         commands = root / "commands"
         commands.mkdir()
         scratch = root / "temporary-output"
         scratch.mkdir()
         shutil.copyfile(tools / "run-local-tests.sh", root / "tools/run-local-tests.sh")
+        (root / "tools/linux-release").mkdir()
+        shutil.copyfile(tools / "linux-release/build_paths.py", root / "tools/linux-release/build_paths.py")
         shutil.copyfile(tools / "quick-tests.json", root / "tools/quick-tests.json")
         relative_project = root / "relative-project"
         (relative_project / "tools").mkdir(parents=True)
@@ -35,6 +73,15 @@ import json, os, sys
 from pathlib import Path
 root = Path(os.environ["MODEL_ROOT"])
 arguments = sys.argv[1:]
+if arguments[0] == "metadata":
+    print(json.dumps({"workspace_root": str(root), "target_directory": str(root / "target")}))
+    sys.exit(0)
+if "--release" in arguments:
+    flags = os.environ["CARGO_ENCODED_RUSTFLAGS"].split(chr(31))
+    assert flags[0] == "--cfg=fixture"
+    assert flags.index(f"--remap-path-prefix={root}=campfire") < flags.index(
+        f"--remap-path-prefix={root / 'target'}=target"
+    )
 with (root / "calls.jsonl").open("a") as calls:
     calls.write(json.dumps({"cargo": arguments}) + "\\n")
 assert "--no-run" in arguments and "--locked" in arguments
@@ -105,6 +152,8 @@ print(f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measure
         assert [call["libtest"] for call in calls] == [["--list"], names + ["--exact"]]
         _, calls = run(CAMPFIRE_TEST_SUITE="full")
         assert [call["libtest"] for call in calls] == [[]]
+        _, calls = run(CAMPFIRE_TEST_BUILD_PROFILE="release", CARGO_ENCODED_RUSTFLAGS="--cfg=fixture")
+        assert [call["libtest"] for call in calls] == [["--list"], names + ["--exact"]]
         arguments = [names[0], "--exact"]
         _, calls = run(arguments, CAMPFIRE_TEST_SUITE="quick")
         assert [call["libtest"] for call in calls] == [arguments]
@@ -123,7 +172,7 @@ print(f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measure
         _, calls = run(success=False, CAMPFIRE_TEST_SLOT="3")
         assert not calls
         assert not (root / "slots/slot-3").exists()
-        print("Linux runner: 13 model scenarios passed; no compilation or native test executable")
+        print("Linux runner: 14 model scenarios passed; no compilation or native test executable")
 
 
 if __name__ == "__main__":

@@ -15,27 +15,14 @@ if ($SigningKeyFile) {
 }
 Push-Location -LiteralPath $PSScriptRoot
 $buildLock = $null
-$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
-$previousCppTargets = $env:ForceImportBeforeCppTargets
-$previousInheritedTargets = $env:CampfirePreviousCppTargets
 try {
     . (Join-Path $PSScriptRoot 'tools/build-verification.ps1')
+    . (Join-Path $PSScriptRoot 'tools/build-paths.ps1')
     $metadataText = @(cargo metadata --locked --no-deps --format-version=1)
     if ($LASTEXITCODE) { throw 'Cannot resolve the Cargo target directory' }
     $metadata = ($metadataText -join "`n") | ConvertFrom-Json
     $buildTarget = [IO.Path]::GetFullPath($metadata.target_directory)
-    $flags = @('-C', 'target-feature=+crt-static')
-    if ($previousFlags) { $flags = $previousFlags.Split([char]31) }
-    elseif ($env:RUSTFLAGS) { $flags = $env:RUSTFLAGS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) }
-    $cargoHomePath = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $rustupPath = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
-    $flags += @("--remap-path-prefix=$env:USERPROFILE=/builder", "--remap-path-prefix=$buildTarget=/target",
-        "--remap-path-prefix=$PSScriptRoot=/campfire", "--remap-path-prefix=$cargoHomePath=/cargo",
-        "--remap-path-prefix=$rustupPath=/rustup")
-    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-    $env:CampfirePreviousCppTargets = $previousCppTargets
-    $env:ForceImportBeforeCppTargets = Join-Path $PSScriptRoot 'build_support/opus-diagnostics.targets'
-    if ($buildTarget.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($buildTarget).TrimEnd('\', '/')) { throw 'A drive root cannot be used as Cargo target' }
+    $pathMap = Get-CampfireBuildPathMap $PSScriptRoot $buildTarget $metadata.build_directory
     New-Item -ItemType Directory -Path $buildTarget -Force | Out-Null
     $buildLock = [IO.File]::Open((Join-Path $buildTarget 'campfire-test-build.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     $retriedOpus = $false
@@ -69,9 +56,11 @@ try {
         Clear-CampfireTestPackage $buildTarget release
         $rebuilt = $true
     }
+    $distribution = Join-Path $PSScriptRoot 'dist'
+    $cargoArguments = @('build', '--package', 'campfire', '--bin', 'campfire', '--release', '--locked',
+        '--target-dir', $buildTarget, '--message-format=json-render-diagnostics')
     while ($true) {
-        $buildMessages = @(cargo build --package campfire --bin campfire --release --locked --target-dir $buildTarget --message-format=json-render-diagnostics)
-        if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+        $buildMessages = @(Invoke-CampfireWindowsCargo $pathMap $cargoArguments)
         $applicationArtifacts = @(
             foreach ($message in $buildMessages) {
                 $artifact = $message | ConvertFrom-Json
@@ -106,37 +95,29 @@ try {
             $rebuilt = $true
             continue
         }
-        $bytes = [IO.File]::ReadAllBytes($applicationArtifacts[0])
-        $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-        # An older worktree may have left a CMake build of Opus in the shared target.
-        if ($ascii -match 'opus[\\/](?:celt|silk|src)[\\/][\w.\\/-]+\.[ch]\x00') {
-            if ($retriedOpus) { throw 'Opus source paths remain after rebuilding the native library' }
+        $directories = @($pathMap.Keys) + $buildScript[0].out_dir
+        $releaseManifest = [ordered]@{
+            schema_version = 1
+            executable_sha256 = (Get-FileHash -LiteralPath $applicationArtifacts[0] -Algorithm SHA256).Hash.ToLowerInvariant()
+            executable_bytes = (Get-Item -LiteralPath $applicationArtifacts[0]).Length
+            build = $manifest
+        }
+        $manifestJson = $releaseManifest | ConvertTo-Json -Depth 10
+        $manifestStream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($manifestJson))
+        try { Assert-CampfirePortableContent $manifestStream $directories } finally { $manifestStream.Dispose() }
+        try {
+            Copy-CampfirePortableExecutable $applicationArtifacts[0] (Join-Path $distribution 'Campfire.exe') $directories $releaseManifest.executable_sha256
+            break
+        } catch {
+            # An older worktree may have left a CMake build of Opus in the shared target.
+            if ($retriedOpus -or $_.FullyQualifiedErrorId -notlike 'CampfireOpusSourcePath,*') { throw }
             cargo clean --package opus-codec --release --target-dir $buildTarget
             if ($LASTEXITCODE) { throw 'Could not refresh the native Opus release build' }
             $retriedOpus = $true
-            continue
         }
-        $wide = [Text.Encoding]::Unicode.GetString($bytes)
-        foreach ($path in @($env:USERPROFILE, $PSScriptRoot, $buildTarget, $cargoHomePath, $rustupPath)) {
-            foreach ($prefix in @($path, $path.Replace('\', '/'))) {
-                if ($ascii.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $wide.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    throw 'The Windows executable still contains an absolute build path'
-                }
-            }
-        }
-        break
-    }
-    $distribution = Join-Path $PSScriptRoot 'dist'
-    New-Item -ItemType Directory -Path $distribution -Force | Out-Null
-    Copy-Item -LiteralPath $applicationArtifacts[0] -Destination (Join-Path $distribution 'Campfire.exe') -Force
-    $releaseManifest = [ordered]@{
-        schema_version = 1
-        executable_sha256 = (Get-FileHash -LiteralPath (Join-Path $distribution 'Campfire.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-        executable_bytes = (Get-Item -LiteralPath (Join-Path $distribution 'Campfire.exe')).Length
-        build = $manifest
     }
     $manifestPath = Join-Path $distribution 'Campfire.manifest.json'
-    [IO.File]::WriteAllText($manifestPath, ($releaseManifest | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($manifestPath, $manifestJson, [Text.UTF8Encoding]::new($false))
     $stamp = @{schema_version=1;project=$PSScriptRoot;source=$expectedSource}
     [IO.File]::WriteAllText($stampPath, ($stamp | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     # The stable test runner uses this marker too. It must not trust an older
@@ -161,9 +142,6 @@ try {
         & (Join-Path $PSScriptRoot 'install.ps1')
     }
 } finally {
-    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
-    $env:ForceImportBeforeCppTargets = $previousCppTargets
-    $env:CampfirePreviousCppTargets = $previousInheritedTargets
     if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
 }
