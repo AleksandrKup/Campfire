@@ -68,7 +68,11 @@ fi
 profile_args=()
 case ${CAMPFIRE_TEST_BUILD_PROFILE:-debug} in
     debug) ;;
-    release) profile_args=(--release) ;;
+    release)
+        profile_args=(--release)
+        CARGO_ENCODED_RUSTFLAGS=$(python3 "$repo/tools/linux-release/build_paths.py" flags)
+        export CARGO_ENCODED_RUSTFLAGS
+        ;;
     *) echo "CAMPFIRE_TEST_BUILD_PROFILE must be debug or release" >&2; exit 2 ;;
 esac
 build_started=$(date +%s%N)

@@ -12,8 +12,11 @@ test "$(git rev-parse HEAD)" = "$revision"
 test -z "$(git status --porcelain --untracked-files=no)"
 test "$(rustc --version | cut -d ' ' -f 2)" = "$(cat tools/rust-version.txt)"
 
-cargo build --locked --release --package campfire --bin campfire
-target=${CARGO_TARGET_DIR:-target}/release/campfire
+paths=tools/linux-release/build_paths.py
+target_dir=$(python3 "$paths" target)
+release_flags=$(python3 "$paths" flags)
+CARGO_ENCODED_RUSTFLAGS="$release_flags" cargo build --locked --release --package campfire --bin campfire
+target="$target_dir/release/campfire"
 ldd "$target" | tee /tmp/campfire-release-libraries
 if grep -q 'not found' /tmp/campfire-release-libraries; then
     echo "Campfire has missing shared libraries" >&2
@@ -64,5 +67,6 @@ if [[ "$platform" == ubuntu-24.04 ]]; then
     bash tools/linux-release/package-deb.sh "$stage/$name" "${version_tag#v}" "$timestamp" "$output"
     exit
 fi
+python3 "$paths" verify "$stage/$name"
 tar --format=ustar --sort=name --mtime="@$timestamp" --owner=0 --group=0 --numeric-owner \
     -C "$stage" -cf - "$name" | gzip -n > "$output/$name.tar.gz"
