@@ -158,6 +158,14 @@ pub(super) fn missed_calls<Workspace, Exporter>(
 }
 
 impl Panel {
+    pub(super) fn update_fullscreen(&mut self, action: crate::calls::Message<'_>) -> bool {
+        let Some(effect) = self.grid.update(action) else {
+            return false;
+        };
+        self.toolbar_visible = effect.enabled;
+        true
+    }
+
     pub(super) fn covers_contacts(&self) -> bool {
         self.grid.is_fullscreen() || self.dialog_or_menu_open()
     }

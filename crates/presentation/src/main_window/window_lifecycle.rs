@@ -82,7 +82,7 @@ fn installer_wait_keeps_tray_recovery_and_respects_explicit_window_close() {
     assert_eq!(exit, Some(Updating));
     assert!(tray.is_hidden() && ExitRequest::allows_tray(exit));
     assert!(tray.set_available(false) && ExitRequest::allows_tray(exit));
-    assert!(tray.restored());
+    assert_eq!(tray.show(false), window::Mode::Windowed);
     ExitRequest::on_update(&mut exit, Status::InstallFailed);
     assert!(exit.is_none() && !tray.is_hidden());
 
@@ -234,32 +234,30 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
         let Some(id) = self.window else {
             return Task::none();
         };
-        let show = if self.tray_visibility.restored() {
-            self.apply_main_mode(self.call_panel.grid.is_fullscreen())
-        } else {
-            Task::none()
-        };
-        show.chain(WindowActivation::restore(id))
+        // Focus alone cannot recover a hidden native window. A repeated
+        // activation must be able to retry the actual show operation.
+        let mode = self
+            .tray_visibility
+            .show(self.call_panel.grid.is_fullscreen());
+        window::set_mode(id, mode).chain(WindowActivation::restore(id))
     }
 
     pub(super) fn call_fullscreen(&mut self, action: crate::calls::Message<'_>) -> Task<Message> {
-        let Some(effect) = self.call_panel.grid.update(action) else {
-            return Task::none();
-        };
-        self.call_panel.toolbar_visible = effect.enabled;
-        self.apply_main_mode(effect.enabled)
+        if self.call_panel.update_fullscreen(action) {
+            self.apply_main_mode()
+        } else {
+            Task::none()
+        }
     }
 
-    pub(super) fn apply_main_mode(&self, fullscreen: bool) -> Task<Message> {
-        self.window.map_or_else(Task::none, |id| {
-            window::set_mode(
-                id,
-                if fullscreen {
-                    window::Mode::Fullscreen
-                } else {
-                    window::Mode::Windowed
-                },
-            )
-        })
+    pub(super) fn apply_main_mode(&self) -> Task<Message> {
+        let mode = self
+            .tray_visibility
+            .mode(self.call_panel.grid.is_fullscreen());
+        if mode == window::Mode::Hidden {
+            return Task::none();
+        }
+        self.window
+            .map_or_else(Task::none, |id| window::set_mode(id, mode))
     }
 }

@@ -62,11 +62,22 @@ impl SystemTray {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Visibility {
     available: bool,
     can_hide: bool,
     hidden: bool,
+    focused: bool,
+}
+
+impl Default for Visibility {
+    fn default() -> Self {
+        Self {
+            available: false,
+            can_hide: false,
+            hidden: false,
+            focused: true,
+        }
+    }
 }
 
 impl Visibility {
@@ -81,6 +92,7 @@ impl Visibility {
     pub fn hide_on_close(&mut self, enabled: bool) -> bool {
         if enabled && self.available() {
             self.hidden = true;
+            self.focused = false;
             return true;
         }
         false
@@ -90,8 +102,30 @@ impl Visibility {
         self.hidden
     }
 
-    pub fn restored(&mut self) -> bool {
-        std::mem::take(&mut self.hidden)
+    pub fn set_focused(&mut self, focused: bool) {
+        // Windows can focus the hidden owner of the tray menu. Remember native
+        // focus, but only an explicit show request can make the window visible.
+        self.focused = focused;
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused && !self.hidden
+    }
+
+    pub fn mode(&self, fullscreen: bool) -> window::Mode {
+        if self.hidden {
+            window::Mode::Hidden
+        } else if fullscreen {
+            window::Mode::Fullscreen
+        } else {
+            window::Mode::Windowed
+        }
+    }
+
+    #[must_use]
+    pub fn show(&mut self, fullscreen: bool) -> window::Mode {
+        self.hidden = false;
+        self.mode(fullscreen)
     }
 
     /// Restore a hidden window if the shell can no longer provide a way back.
@@ -106,6 +140,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_menu_focus_does_not_consume_the_next_show_request() {
+        let mut tray = Visibility::default();
+        tray.set_can_hide(true);
+        tray.set_available(true);
+        assert!(tray.is_focused());
+
+        for dismiss_menu in [false, true] {
+            assert!(tray.hide_on_close(true));
+            assert!(!tray.is_focused());
+            tray.set_focused(true);
+            assert!(tray.is_hidden(), "menu focus must not show the main window");
+            assert!(!tray.is_focused());
+            if dismiss_menu {
+                tray.set_focused(false);
+            }
+            assert_eq!(tray.show(false), window::Mode::Windowed);
+            assert!(!tray.is_hidden());
+            assert_eq!(tray.is_focused(), !dismiss_menu);
+            tray.set_focused(true);
+            assert!(tray.is_focused());
+        }
+    }
+
+    #[test]
+    fn tray_show_reasserts_the_selected_mode_even_after_a_missed_show() {
+        let mut tray = Visibility::default();
+        tray.set_can_hide(true);
+        tray.set_available(true);
+        for (fullscreen, expected) in [
+            (true, window::Mode::Fullscreen),
+            (false, window::Mode::Windowed),
+        ] {
+            assert!(tray.hide_on_close(true));
+            tray.set_focused(false);
+            assert_eq!(tray.mode(fullscreen), window::Mode::Hidden);
+            assert_eq!(tray.show(fullscreen), expected);
+            assert_eq!(tray.show(fullscreen), expected);
+            assert!(!tray.is_focused());
+            tray.set_focused(true);
+            assert!(tray.is_focused());
+            tray.set_focused(false);
+            assert!(!tray.is_focused() && !tray.is_hidden());
+        }
+    }
+
+    #[test]
     fn hiding_requires_an_available_tray_and_losing_the_icon_restores_the_window() {
         let mut tray = Visibility::default();
         assert!(!tray.hide_on_close(true));
@@ -114,11 +194,11 @@ mod tests {
         tray.set_can_hide(true);
         assert!(!tray.hide_on_close(false));
         assert!(tray.hide_on_close(true));
-        assert!(tray.restored());
-        assert!(!tray.restored());
+        assert_eq!(tray.show(false), window::Mode::Windowed);
+        assert!(!tray.is_hidden());
         assert!(tray.hide_on_close(true));
         assert!(tray.set_available(false));
-        assert!(tray.restored());
+        assert_eq!(tray.show(true), window::Mode::Fullscreen);
         assert!(!tray.hide_on_close(true));
     }
 }

@@ -103,7 +103,7 @@ fn tray_pauses_the_call_meter_but_not_saving_or_device_scans() {
     assert_eq!(panel.saved.processing.gain_percent, 125);
     assert_eq!(workspace.level_reads.get(), 1);
 
-    assert!(tray.restored());
+    assert_eq!(tray.show(false), iced::window::Mode::Windowed);
     assert!(panel.needs_poll(visible(&tray)));
     panel.poll(&mut workspace, visible(&tray));
     assert_eq!(workspace.level_reads.get(), 2);

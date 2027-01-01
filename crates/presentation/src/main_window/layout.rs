@@ -81,7 +81,9 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
             preferences.appearance.theme,
             visible,
             preferences.reduced_motion,
-            self.transition.is_none() && self.focused && self.room_input_available(),
+            self.transition.is_none()
+                && self.tray_visibility.is_focused()
+                && self.room_input_available(),
         )
         .then_some(self.welcome_start);
         appearance::Clock {

@@ -69,8 +69,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
     }
 
     pub(super) fn mark_visible_chat(&mut self) {
-        if !self.focused
-            || self.tray_visibility.is_hidden()
+        if !self.tray_visibility.is_focused()
             || !self.room_input_available()
             || self.transition.is_some()
             || !self.call_chat_visible()

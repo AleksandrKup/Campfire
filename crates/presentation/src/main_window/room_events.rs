@@ -311,7 +311,7 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                     notifications::Origin::FriendOnline => false,
                 };
                 let preferences = self.settings.notification_preferences().desktop;
-                if self.focused
+                if self.tray_visibility.is_focused()
                     && attention.origin == notifications::Origin::Call
                     && preferences.enabled
                     && preferences.calls
@@ -325,7 +325,8 @@ impl<Workspace: RoomWorkspace, Exporter> MainWindow<Workspace, Exporter> {
                 return self.notification_policy.show(
                     preferences,
                     attention,
-                    (self.focused && visible) || !self.settings.allows_notifications(),
+                    (self.tray_visibility.is_focused() && visible)
+                        || !self.settings.allows_notifications(),
                     self.copy.settings.notifications.generic,
                     Instant::now(),
                 );
