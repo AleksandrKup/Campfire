@@ -62,7 +62,8 @@ def main():
         scratch.mkdir()
         shutil.copyfile(tools / "run-local-tests.sh", root / "tools/run-local-tests.sh")
         (root / "tools/linux-release").mkdir()
-        shutil.copyfile(tools / "linux-release/build_paths.py", root / "tools/linux-release/build_paths.py")
+        for script in ("build_paths.py", "opus-diagnostics.cmake"):
+            shutil.copyfile(tools / "linux-release" / script, root / "tools/linux-release" / script)
         shutil.copyfile(tools / "quick-tests.json", root / "tools/quick-tests.json")
         relative_project = root / "relative-project"
         (relative_project / "tools").mkdir(parents=True)
@@ -77,6 +78,8 @@ if arguments[0] == "metadata":
     print(json.dumps({"workspace_root": str(root), "target_directory": str(root / "target")}))
     sys.exit(0)
 if "--release" in arguments:
+    expected = os.environ.get("MODEL_TOOLCHAIN", root / "tools/linux-release/opus-diagnostics.cmake")
+    assert Path(os.environ["CMAKE_TOOLCHAIN_FILE"]) == Path(expected)
     flags = os.environ["CARGO_ENCODED_RUSTFLAGS"].split(chr(31))
     assert flags[0] == "--cfg=fixture"
     assert flags.index(f"--remap-path-prefix={root}=campfire") < flags.index(
@@ -117,7 +120,7 @@ if mode == "failure":
 print(f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 0 filtered out;")
 ''')
         environment = {key: value for key, value in os.environ.items()
-                       if not key.startswith("CAMPFIRE_TEST_")}
+                       if not key.startswith("CAMPFIRE_TEST_") and key != "CMAKE_TOOLCHAIN_FILE"}
         environment.update({
             "PATH": str(commands) + os.pathsep + os.environ["PATH"],
             "MODEL_ROOT": str(root),
@@ -154,6 +157,10 @@ print(f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measure
         assert [call["libtest"] for call in calls] == [[]]
         _, calls = run(CAMPFIRE_TEST_BUILD_PROFILE="release", CARGO_ENCODED_RUSTFLAGS="--cfg=fixture")
         assert [call["libtest"] for call in calls] == [["--list"], names + ["--exact"]]
+        toolchain = str(root / "custom toolchain.cmake")
+        _, calls = run(CAMPFIRE_TEST_BUILD_PROFILE="release", CARGO_ENCODED_RUSTFLAGS="--cfg=fixture",
+                       CMAKE_TOOLCHAIN_FILE=toolchain, MODEL_TOOLCHAIN=toolchain)
+        assert [call["libtest"] for call in calls] == [["--list"], names + ["--exact"]]
         arguments = [names[0], "--exact"]
         _, calls = run(arguments, CAMPFIRE_TEST_SUITE="quick")
         assert [call["libtest"] for call in calls] == [arguments]
@@ -172,7 +179,7 @@ print(f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measure
         _, calls = run(success=False, CAMPFIRE_TEST_SLOT="3")
         assert not calls
         assert not (root / "slots/slot-3").exists()
-        print("Linux runner: 14 model scenarios passed; no compilation or native test executable")
+        print("Linux runner: 15 model scenarios passed; no compilation or native test executable")
 
 
 if __name__ == "__main__":

@@ -205,8 +205,7 @@ fn fullscreen_escape_skips_hidden_panels_but_dismisses_visible_menus() {
 fn refresh_contact_visibility<Workspace: RoomWorkspace, Exporter>(
     state: &mut MainWindow<Workspace, Exporter>,
 ) {
-    let visible = state.focused
-        && !state.tray_visibility.is_hidden()
+    let visible = state.tray_visibility.is_focused()
         && state.close_request.is_none()
         && state.contacts.is_open()
         && !state.settings.is_open()
@@ -1093,11 +1092,8 @@ fn update_inner<
                 delivery = state.notification_policy.dismiss();
             }
             call_panel::stage::reconcile(state);
-            let main_mode = if was_fullscreen
-                && !state.call_panel.grid.is_fullscreen()
-                && !state.tray_visibility.is_hidden()
-            {
-                state.apply_main_mode(false)
+            let main_mode = if was_fullscreen && !state.call_panel.grid.is_fullscreen() {
+                state.apply_main_mode()
             } else {
                 Task::none()
             };
@@ -1124,22 +1120,20 @@ fn update_inner<
         Message::WindowFocused(id, focused)
             if state.window == Some(id) || state.stream_window.matches_window(id) =>
         {
-            if !focused && state.window == Some(id) {
-                call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
-            }
-            if state.window == Some(id) {
-                state.focused = focused;
-            }
-            if !focused && state.window == Some(id) {
-                state.contacts.dismiss_menu();
-                state
-                    .chat_actions
-                    .update(chat_actions::Message::DismissMenu);
-            }
-            if focused {
-                if state.window == Some(id) {
-                    state.tray_visibility.restored();
+            let active = if state.window == Some(id) {
+                state.tray_visibility.set_focused(focused);
+                if !focused {
+                    call_panel::stage::update(state, call_panel::stage::Action::Dismiss);
+                    state.contacts.dismiss_menu();
+                    state
+                        .chat_actions
+                        .update(chat_actions::Message::DismissMenu);
                 }
+                state.tray_visibility.is_focused()
+            } else {
+                focused
+            };
+            if active {
                 let delivery = state.notification_policy.dismiss();
                 return Task::batch([
                     state.deliver_notification(delivery),
@@ -1169,7 +1163,6 @@ fn update_inner<
                 &mut state.tray_visibility,
                 state.settings.interface_preferences().close_to_tray,
             ) {
-                state.focused = false;
                 let _ = state.drafts.flush(&mut state.workspace, true);
                 return window::set_mode(id, window::Mode::Hidden);
             }
@@ -1202,29 +1195,29 @@ fn apply_shortcut<Workspace: RoomWorkspace + ProfileWorkspace, Exporter>(
         }
         ShortcutAction::Overlay => update_overlay(state, Some(game_overlay::Action::Toggle)),
         ShortcutAction::Chat => {
-            if restore_call_for_chat(&mut state.call_panel, &mut state.tray_visibility) {
+            if restore_call_for_chat(&mut state.call_panel, &state.tray_visibility) {
                 if state.call_stage_active() {
                     state.contacts.close_page();
                 }
                 state.overlay.reveal_chat();
-                return state.apply_main_mode(false).chain(state.restore_main());
+                return state.restore_main();
             }
             let toggle = update_overlay(state, Some(game_overlay::Action::ToggleChat));
             Task::batch([toggle, state.restore_main()])
         }
         ShortcutAction::Fullscreen => {
-            let restore = state.restore_main();
-            let fullscreen = state.call_fullscreen(crate::calls::Message::ToggleFullscreen);
-            restore.chain(fullscreen)
+            state
+                .call_panel
+                .update_fullscreen(crate::calls::Message::ToggleFullscreen);
+            state.restore_main()
         }
     }
 }
 
 // A hidden chat cannot be toggled by looking at its saved preference alone.
-// Consume the tray transition here so restore_main only focuses the window
-// after the single switch to windowed mode, even for a hidden fullscreen call.
-fn restore_call_for_chat(call: &mut call_panel::Panel, tray: &mut super::Visibility) -> bool {
-    if !tray.restored() && !call.grid.is_fullscreen() {
+// Choose the final mode first. Only restore_main should leave the tray.
+fn restore_call_for_chat(call: &mut call_panel::Panel, tray: &super::Visibility) -> bool {
+    if !tray.is_hidden() && !call.grid.is_fullscreen() {
         return false;
     }
     call.grid.update(crate::calls::Message::ExitFullscreen);
@@ -1251,12 +1244,14 @@ fn chat_shortcut_reveals_from_fullscreen_or_tray_then_toggles_normally() {
         }
 
         assert_eq!(
-            restore_call_for_chat(&mut call, &mut tray),
+            restore_call_for_chat(&mut call, &tray),
             fullscreen || hidden
         );
+        assert_eq!(tray.is_hidden(), hidden);
+        assert_eq!(tray.show(call.grid.is_fullscreen()), window::Mode::Windowed);
         assert!(!tray.is_hidden() && !call.grid.is_fullscreen() && !call.toolbar_visible);
         assert_eq!(call.grid.focused_stream(), Some("peer"));
-        assert!(!restore_call_for_chat(&mut call, &mut tray));
+        assert!(!restore_call_for_chat(&mut call, &tray));
     }
 }
 

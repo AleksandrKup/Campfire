@@ -14,8 +14,7 @@ test "$(rustc --version | cut -d ' ' -f 2)" = "$(cat tools/rust-version.txt)"
 
 paths=tools/linux-release/build_paths.py
 target_dir=$(python3 "$paths" target)
-release_flags=$(python3 "$paths" flags)
-CARGO_ENCODED_RUSTFLAGS="$release_flags" cargo build --locked --release --package campfire --bin campfire
+python3 "$paths" cargo build --locked --release --package campfire --bin campfire
 target="$target_dir/release/campfire"
 ldd "$target" | tee /tmp/campfire-release-libraries
 if grep -q 'not found' /tmp/campfire-release-libraries; then
