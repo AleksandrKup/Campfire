@@ -59,12 +59,15 @@ sudo apt install build-essential binutils ca-certificates clang cmake git libcla
   libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxrandr-dev
 rustup toolchain install "$(cat tools/rust-version.txt)" --component rustfmt --component clippy
 rustup override set "$(cat tools/rust-version.txt)"
-release_flags=$(python3 tools/linux-release/build_paths.py flags) && \
-  CARGO_ENCODED_RUSTFLAGS="$release_flags" cargo build --locked --release --package campfire --bin campfire
+python3 tools/linux-release/build_paths.py cargo build --locked --release --package campfire --bin campfire
 ```
 
 Обычный путь к программе — `target/release/campfire`. При заданном `CARGO_TARGET_DIR` ищите её в
 каталоге `release` этого кэша. Подготовка пакетов описана в [инструкции для выпусков](docs/public-releases.md).
+
+Если в старом кэше остались абсолютные пути в диагностике Opus, выполните
+`cargo clean --release --package opus-codec` и повторите сборку. При собственном
+`CMAKE_TOOLCHAIN_FILE` подключите в нём `tools/linux-release/opus-diagnostics.cmake`.
 
 ## Локальные проверки
 

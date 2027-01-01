@@ -84,12 +84,17 @@ def main(arguments):
     paths = build_paths(metadata, os.environ)
     if arguments == ["flags"]:
         print(encoded_flags(paths, os.environ))
+    elif len(arguments) >= 2 and arguments[0] == "cargo":
+        os.environ["CARGO_ENCODED_RUSTFLAGS"] = encoded_flags(paths, os.environ)
+        toolchain = Path(__file__).resolve().with_name("opus-diagnostics.cmake")
+        os.environ.setdefault("CMAKE_TOOLCHAIN_FILE", str(toolchain))
+        os.execvp("cargo", arguments)
     elif arguments == ["target"]:
         print(metadata["target_directory"])
     elif len(arguments) == 2 and arguments[0] == "verify":
         verify_package(Path(arguments[1]), paths)
     else:
-        raise SystemExit("Expected flags, target, or verify <staging directory>")
+        raise SystemExit("Expected flags, cargo <args>, target, or verify <staging directory>")
 
 
 if __name__ == "__main__":

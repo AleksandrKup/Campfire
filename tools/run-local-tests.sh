@@ -66,17 +66,17 @@ PYTHON
     printf 'Suite: quick (%d tests)\n' "$expected_tests"
 fi
 profile_args=()
+cargo_command=(cargo)
 case ${CAMPFIRE_TEST_BUILD_PROFILE:-debug} in
     debug) ;;
     release)
         profile_args=(--release)
-        CARGO_ENCODED_RUSTFLAGS=$(python3 "$repo/tools/linux-release/build_paths.py" flags)
-        export CARGO_ENCODED_RUSTFLAGS
+        cargo_command=(python3 "$repo/tools/linux-release/build_paths.py" cargo)
         ;;
     *) echo "CAMPFIRE_TEST_BUILD_PROFILE must be debug or release" >&2; exit 2 ;;
 esac
 build_started=$(date +%s%N)
-if ! cargo test --locked --no-run --package "$package" "${target_args[@]}" "${profile_args[@]}" --message-format=json > "$build_output"; then
+if ! "${cargo_command[@]}" test --locked --no-run --package "$package" "${target_args[@]}" "${profile_args[@]}" --message-format=json > "$build_output"; then
     print_duration Build "$build_started"
     python3 - "$build_output" <<'PYTHON'
 import json
